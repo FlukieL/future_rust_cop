@@ -313,6 +313,13 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
             super::alternative_menu::cycle(true);
         }
     }
+    if sectioned && super::alternative_menu::section() == super::alternative_menu::Section::Stats && !s.clicked {
+        match d {
+            Some((-1, 0)) => super::alternative_menu::select_stats_page(super::alternative_menu::StatsPage::CrimeWar),
+            Some((1, 0)) => super::alternative_menu::select_stats_page(super::alternative_menu::StatsPage::PrecinctAssault),
+            _ => {}
+        }
+    }
     let mut items = if video || m.rd8(MENU_UP.at()) == 0 {
         Vec::new()
     } else {

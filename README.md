@@ -425,12 +425,13 @@ Loadout, Multiplayer, Settings, Stats and the Classic fallback. These experiment
 regions of the original menu at their original positions; they are not yet fully redesigned.
 The side panels are visible on widescreen displays and show the current mode,
 selected missions and levels, and the highest unlocked Crime War mission and Precinct
-Assault level for the selected map. The separate Stats tab shows difficulties recorded
-for the Crime War mission currently selected on the Mission tab, the number of recorded
-solo wins, and per-mission recorded wins and losses. Per-mission counters start with this update and do not include
-earlier aggregate wins; difficulty for earlier wins is unknown. Only completed solo Crime
-War results are currently tracked; Precinct Assault, multiplayer and kill totals are not yet
-tracked. Records are installation-wide, not per save slot, and are stored separately in
+Assault level for the selected map. The Stats tab has Crime War and Precinct Assault
+subtabs, selectable with the mouse or controller left/right. Crime War shows recorded
+solo wins and losses for the selected mission and win difficulties. Precinct Assault
+shows recorded solo wins, losses and win difficulties for the selected map. Tracking
+begins when each counter is introduced; earlier results cannot be reconstructed.
+Multiplayer results and combat totals are not tracked. Records are installation-wide,
+not per save slot, and are stored separately in
 `game_files/FCopLAPD/progress_stats.json` and included in launcher backups. Original game
 saves are not changed. This is an initial foundation, not yet a redesigned menu or an
 achievements system. Proposed achievements and their tracking requirements are described in

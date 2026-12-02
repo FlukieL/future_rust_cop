@@ -775,6 +775,7 @@ pub const HOOKS: &[(crate::ver::Us, crate::rt::Hook)] = &[
     (fps::UNPAUSED, fps::unpaused),
     (cheats::FRAME_WAIT, cheats::frame_wait),
     (savestate::MISSION_LOOP, savestate::mission_loop),
+    (progress_stats::SCORE_SCREEN, progress_stats::score_screen),
     (effects::GLOW_DRAW, effects::glow_draw),
     (shadows::NCLIP, shadows::nclip),
     (shadows::ACTORS_DRAW, shadows::actors_draw),

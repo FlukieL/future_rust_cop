@@ -40,6 +40,33 @@ impl Section {
 }
 
 static SECTION: AtomicU8 = AtomicU8::new(0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatsPage {
+    CrimeWar,
+    PrecinctAssault,
+}
+
+static STATS_PAGE: AtomicU8 = AtomicU8::new(0);
+
+pub fn stats_page() -> StatsPage {
+    if STATS_PAGE.load(Ordering::Relaxed) == 1 { StatsPage::PrecinctAssault } else { StatsPage::CrimeWar }
+}
+
+pub fn select_stats_page(page: StatsPage) {
+    STATS_PAGE.store((page == StatsPage::PrecinctAssault) as u8, Ordering::Relaxed);
+}
+
+/// Subtab bounds in the original 640x480 frame.
+pub fn stats_page_at(x: i32, y: i32) -> Option<StatsPage> {
+    if !(58..84).contains(&y) { return None; }
+    match x {
+        72..=239 => Some(StatsPage::CrimeWar),
+        240..=431 => Some(StatsPage::PrecinctAssault),
+        _ => None,
+    }
+}
+
 /// 0 hidden, 1 Xbox, 2 PlayStation.
 static HINT: AtomicU8 = AtomicU8::new(0);
 
@@ -237,7 +264,7 @@ fn compose_with_hint(source: &[u32], section: Section, sky_captain: bool, single
 }
 
 /// Draw the read-only recorded statistics into the central 640x480 frame.
-pub fn draw_stats(pixels: &mut [u32], progress: &Progress) {
+pub fn draw_stats(pixels: &mut [u32], progress: &Progress, page: StatsPage) {
     if pixels.len() != 640 * 480 {
         return;
     }
@@ -271,8 +298,41 @@ pub fn draw_stats(pixels: &mut [u32], progress: &Progress) {
     }
     let heading = 0x00b4e8ff;
     let detail = 0x00d7eaff;
-    text(pixels, 72, 78, "CRIME WAR STATISTICS", heading, 2);
-    text(pixels, 72, 125, "RECORDED SOLO RESULTS", heading, 1);
+    for (left, right, label, selected) in [
+        (72, 240, "CRIME WAR", page == StatsPage::CrimeWar),
+        (240, 432, "PRECINCT ASSAULT", page == StatsPage::PrecinctAssault),
+    ] {
+        for y in 58..84 {
+            for x in left..right - 1 {
+                pixels[y * 640 + x] = if selected { 0x0015466b } else { 0x000b1b31 };
+            }
+        }
+        text(pixels, left + 8, 67, label, heading, 1);
+    }
+    if page == StatsPage::PrecinctAssault {
+        text(pixels, 72, 105, "PRECINCT ASSAULT", heading, 2);
+        let map = progress.precinct_map.map_or_else(|| "UNKNOWN".to_string(), |m| (m + 1).to_string());
+        let selected = progress.precinct_selected.map_or_else(|| "UNKNOWN".to_string(), |n| (n + 1).to_string());
+        let unlocked = match progress.precinct_level {
+            Some(n @ 0..=9) => (n + 1).to_string(),
+            Some(10) => "COMPLETE".to_string(),
+            _ => "UNKNOWN".to_string(),
+        };
+        text(pixels, 72, 140, &format!("SELECTED MAP: {map}"), detail, 2);
+        text(pixels, 72, 170, &format!("SELECTED LEVEL: {selected}"), detail, 2);
+        text(pixels, 72, 200, &format!("HIGHEST UNLOCKED: {unlocked}"), detail, 2);
+        text(pixels, 72, 238, "RECORDED SOLO RESULTS FOR THIS MAP", heading, 1);
+        text(pixels, 72, 260, &format!("WINS: {}  LOSSES: {}", progress.precinct_wins, progress.precinct_losses), detail, 2);
+        let labels = [(0, "PROFI"), (1, "NORMAL"), (2, "CODE 2"), (3, "CODE 3")];
+        let names: Vec<&str> = labels.iter().filter_map(|&(bit, name)| (progress.precinct_difficulties & (1 << bit) != 0).then_some(name)).collect();
+        let difficulties = if names.is_empty() { "UNKNOWN".to_string() } else { names.join(", ") };
+        text(pixels, 72, 310, "WIN DIFFICULTIES:", heading, 1);
+        text(pixels, 72, 330, &difficulties, detail, 1);
+        text(pixels, 72, 379, "PAD LEFT / RIGHT: CHANGE STATS TAB", heading, 1);
+        return;
+    }
+    text(pixels, 72, 105, "CRIME WAR STATISTICS", heading, 2);
+    text(pixels, 72, 135, "RECORDED SOLO RESULTS", heading, 1);
     let mission = progress.crime_selected.map_or_else(|| "UNKNOWN".to_string(), |m| (m + 1).to_string());
     text(pixels, 72, 161, &format!("SELECTED MISSION: {mission}"), detail, 2);
     text(pixels, 72, 205, &format!("MISSION WINS:   {}", progress.mission_wins), detail, 2);
@@ -284,7 +344,7 @@ pub fn draw_stats(pixels: &mut [u32], progress: &Progress) {
     let difficulties = if names.is_empty() { "UNKNOWN".to_string() } else { names.join(", ") };
     text(pixels, 72, 310, &difficulties, detail, 2);
     text(pixels, 72, 355, &format!("TOTAL RECORDED WINS: {}", progress.recorded_wins), detail, 1);
-    text(pixels, 72, 379, "OLDER RESULTS MAY NOT BE RECORDED", heading, 1);
+    text(pixels, 72, 379, "PAD LEFT / RIGHT: CHANGE STATS TAB", heading, 1);
 }
 
 /// Whether the launcher enabled this preview (classic remains the default).
@@ -318,6 +378,9 @@ pub struct Progress {
     pub precinct_level: Option<u8>,
     /// Selected level of the selected Precinct Assault map.
     pub precinct_selected: Option<u8>,
+    pub precinct_wins: u64,
+    pub precinct_losses: u64,
+    pub precinct_difficulties: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,6 +421,9 @@ impl Progress {
                 let value = bytes[13 + m as usize];
                 (value < 10).then_some(value)
             }),
+            precinct_wins: 0,
+            precinct_losses: 0,
+            precinct_difficulties: 0,
         })
     }
 }
@@ -375,6 +441,11 @@ pub fn progress() -> Option<Progress> {
     if let Some(mission) = progress.crime_selected {
         progress.mission_wins = stats.mission_wins[mission as usize];
         progress.mission_losses = stats.mission_losses[mission as usize];
+    }
+    if let Some(map) = progress.precinct_map {
+        progress.precinct_wins = stats.precinct_wins[map as usize];
+        progress.precinct_losses = stats.precinct_losses[map as usize];
+        progress.precinct_difficulties = stats.precinct_difficulties[map as usize];
     }
     Some(progress)
 }
@@ -555,12 +626,19 @@ mod tests {
         let source = vec![0; 640 * 480];
         let mut progress = Progress::decode(&[0; 19]).unwrap();
         let mut unknown = compose_with_hint(&source, Section::Stats, false, false, 0).unwrap();
-        draw_stats(&mut unknown, &progress);
+        draw_stats(&mut unknown, &progress, StatsPage::CrimeWar);
         progress.mission_wins = 3;
         progress.recorded_difficulties = Some(2);
         let mut recorded = compose_with_hint(&source, Section::Stats, false, false, 0).unwrap();
-        draw_stats(&mut recorded, &progress);
+        draw_stats(&mut recorded, &progress, StatsPage::CrimeWar);
         assert_ne!(unknown, recorded);
+        let mut precinct = compose_with_hint(&source, Section::Stats, false, false, 0).unwrap();
+        draw_stats(&mut precinct, &progress, StatsPage::PrecinctAssault);
+        assert_ne!(unknown, precinct);
+        assert_eq!(stats_page_at(72, 58), Some(StatsPage::CrimeWar));
+        assert_eq!(stats_page_at(240, 83), Some(StatsPage::PrecinctAssault));
+        assert_eq!(stats_page_at(432, 83), None);
+        assert_eq!(stats_page_at(240, 84), None);
     }
 
     #[test]
@@ -593,6 +671,9 @@ mod tests {
             precinct_map: Some(3),
             precinct_level: Some(10),
             precinct_selected: Some(5),
+            precinct_wins: 0,
+            precinct_losses: 0,
+            precinct_difficulties: 0,
         }));
         bytes[0] = 6;
         bytes[3] = 2;

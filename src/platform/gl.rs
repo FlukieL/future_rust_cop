@@ -30,6 +30,7 @@ pub struct Gl {
     menu_shell_active: bool,
     menu_progress: Option<super::alternative_menu::Progress>,
     menu_section: Option<super::alternative_menu::Section>,
+    menu_stats_page: super::alternative_menu::StatsPage,
     menu_hint: u8,
     raw_frame: Option<Vec<u32>>,
     /// FCOP_STATS' display (`stats.rs`), made at its first picture
@@ -174,7 +175,7 @@ impl Gl {
         upload(&gl, frame, &vec![0; 640 * 480], 640, 480);
         let overlay = texture(&gl, true);
         let video = texture(&gl, true);
-        let g = Gl { gl, surface, context, blit, vao, frame, overlay, has_overlay: false, menu_shell: None, menu_shell_active: false, menu_progress: None, menu_section: None, menu_hint: 0, raw_frame: None, stats: None, video, video_size: None, shown: (frame, 640, 480, true, 1.0), vsync };
+        let g = Gl { gl, surface, context, blit, vao, frame, overlay, has_overlay: false, menu_shell: None, menu_shell_active: false, menu_progress: None, menu_section: None, menu_stats_page: super::alternative_menu::StatsPage::CrimeWar, menu_hint: 0, raw_frame: None, stats: None, video, video_size: None, shown: (frame, 640, 480, true, 1.0), vsync };
         (win, g)
     }
 
@@ -191,7 +192,7 @@ impl Gl {
             )?;
             if section == super::alternative_menu::Section::Stats {
                 if let Some(progress) = progress {
-                    super::alternative_menu::draw_stats(&mut frame, progress);
+                    super::alternative_menu::draw_stats(&mut frame, progress, self.menu_stats_page);
                 }
             }
             Some(frame)
@@ -218,10 +219,12 @@ impl Gl {
         let single_player = progress.as_ref().is_some_and(|p| p.single_player);
         let old_single_player = self.menu_progress.as_ref().is_some_and(|p| p.single_player);
         let hint = if active { super::alternative_menu::hint() } else { 0 };
+        let page = super::alternative_menu::stats_page();
         let stats_changed = section == Some(super::alternative_menu::Section::Stats)
-            && self.menu_progress.as_ref() != progress.as_ref();
+            && (self.menu_progress.as_ref() != progress.as_ref() || self.menu_stats_page != page);
         if self.menu_section != section || (active && (sky_captain != old_sky_captain || single_player != old_single_player || hint != self.menu_hint || stats_changed)) {
             self.menu_section = section;
+            self.menu_stats_page = page;
             self.menu_hint = hint;
             if self.shown.0 == self.frame && self.shown.1 == 640 && self.shown.2 == 480 {
                 if let Some(raw) = &self.raw_frame {
@@ -229,7 +232,7 @@ impl Gl {
                         let mut frame = super::alternative_menu::compose(raw, s, sky_captain, single_player)?;
                         if s == super::alternative_menu::Section::Stats {
                             if let Some(progress) = progress.as_ref() {
-                                super::alternative_menu::draw_stats(&mut frame, progress);
+                                super::alternative_menu::draw_stats(&mut frame, progress, page);
                             }
                         }
                         Some(frame)

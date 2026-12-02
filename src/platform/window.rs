@@ -825,6 +825,15 @@ impl ApplicationHandler for App {
                         }
                         return;
                     }
+                    if super::alternative_menu::section() == super::alternative_menu::Section::Stats {
+                        if let Some(page) = super::alternative_menu::stats_page_at(x, y) {
+                            self.menu_consumed[b as usize] = true;
+                            if b == 0 {
+                                super::alternative_menu::select_stats_page(page);
+                            }
+                            return;
+                        }
+                    }
                     let progress = super::alternative_menu::progress();
                     let Some((sx, sy)) = super::alternative_menu::source_point(
                         super::alternative_menu::section(),

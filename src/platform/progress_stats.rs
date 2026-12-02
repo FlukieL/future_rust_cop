@@ -12,6 +12,8 @@ pub const FILE: &str = "progress_stats.json";
 pub const TEMP: &str = "progress_stats.tmp";
 const VERSION: u32 = 1;
 const MISSIONS: usize = 8;
+const PRECINCT_MAPS: usize = 6;
+pub const SCORE_SCREEN: Us = Us(0x4080a0);
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -25,17 +27,41 @@ pub struct Stats {
     pub mission_wins: [u64; MISSIONS],
     #[serde(default)]
     pub mission_losses: [u64; MISSIONS],
+    /// Solo Precinct Assault results recorded on the score screen.
+    #[serde(default)]
+    pub precinct_wins: [u64; PRECINCT_MAPS],
+    #[serde(default)]
+    pub precinct_losses: [u64; PRECINCT_MAPS],
+    #[serde(default)]
+    pub precinct_difficulties: [u8; PRECINCT_MAPS],
 }
 
 impl Default for Stats {
     fn default() -> Self {
-        Self { version: VERSION, crime_war_difficulties: [0; MISSIONS], recorded_wins: 0, mission_wins: [0; MISSIONS], mission_losses: [0; MISSIONS] }
+        Self { version: VERSION, crime_war_difficulties: [0; MISSIONS], recorded_wins: 0, mission_wins: [0; MISSIONS], mission_losses: [0; MISSIONS], precinct_wins: [0; PRECINCT_MAPS], precinct_losses: [0; PRECINCT_MAPS], precinct_difficulties: [0; PRECINCT_MAPS] }
     }
 }
 
 impl Stats {
     pub fn difficulty_mask(&self, mission: usize) -> Option<u8> {
         self.crime_war_difficulties.get(mission).copied().filter(|&mask| mask != 0)
+    }
+
+    fn record_precinct(&mut self, outcome: PrecinctOutcome) -> bool {
+        if outcome.map as usize >= PRECINCT_MAPS || outcome.level >= 10
+            || outcome.difficulty >= 4 || outcome.players != 1 || outcome.network
+            || outcome.state != 0xd || !outcome.precinct_mode || !outcome.first_score
+        {
+            return false;
+        }
+        let map = outcome.map as usize;
+        if outcome.progress != outcome.goal {
+            self.precinct_wins[map] = self.precinct_wins[map].saturating_add(1);
+            self.precinct_difficulties[map] |= 1 << outcome.difficulty;
+        } else {
+            self.precinct_losses[map] = self.precinct_losses[map].saturating_add(1);
+        }
+        true
     }
 
     fn record(&mut self, outcome: Outcome) -> bool {
@@ -52,6 +78,20 @@ impl Stats {
         }
         true
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PrecinctOutcome {
+    map: u8,
+    level: u32,
+    difficulty: u32,
+    progress: u32,
+    goal: u32,
+    state: u32,
+    players: u32,
+    network: bool,
+    precinct_mode: bool,
+    first_score: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -107,10 +147,12 @@ impl Tracker {
 
 static TRACKER: OnceLock<Mutex<Tracker>> = OnceLock::new();
 static RAN_MISSION: AtomicBool = AtomicBool::new(false);
+static PENDING_PRECINCT: AtomicBool = AtomicBool::new(false);
 
 /// Mark a mission that actually entered its gameplay loop.
 pub fn mission_started() {
     RAN_MISSION.store(true, Ordering::Relaxed);
+    PENDING_PRECINCT.store(true, Ordering::Relaxed);
 }
 
 fn tracker() -> &'static Mutex<Tracker> {
@@ -120,6 +162,39 @@ fn tracker() -> &'static Mutex<Tracker> {
 /// Snapshot for the menu. Previously completed missions remain unknown until recorded.
 pub fn snapshot() -> Stats {
     tracker().lock().unwrap_or_else(|e| e.into_inner()).stats.clone()
+}
+
+/// Capture a completed solo Precinct Assault match before the first score-screen draw
+/// increments the level. Subsequent draws and menu transitions must not count it again.
+pub fn score_screen(c: &mut crate::rt::Cpu) {
+    let m = super::mem();
+    let game = m.rd32(Us(0x511f80).at());
+    if game != 0 && PENDING_PRECINCT.load(Ordering::Relaxed) {
+        let outcome = PrecinctOutcome {
+            map: m.rd8(Us(0x511e00).at()),
+            level: m.rd32(game + 0x4c),
+            difficulty: m.rd32(game + 0x8),
+            progress: m.rd32(game + 0x40),
+            goal: m.rd32(game + 0x44),
+            state: m.rd32(Us(0x511fb8).at()),
+            players: m.rd32(Us(0x511f50).at()),
+            network: m.rd32(Us(0x511fa0).at()) as i32 >= 0,
+            precinct_mode: m.rd32(game + 0x5c) == 1 && m.rd8(Us(0x511e00).at() + 3) == 0,
+            first_score: m.rd32(Us(0x4996d4).at()) == 0,
+        };
+        let mut tracker = tracker().lock().unwrap_or_else(|e| e.into_inner());
+        if tracker.writable {
+            let before = tracker.stats.clone();
+            if tracker.stats.record_precinct(outcome) {
+                PENDING_PRECINCT.store(false, Ordering::Relaxed);
+                if let Err(e) = tracker.save(super::game_dir()) {
+                    tracker.stats = before;
+                    super::log!("statistics: could not save {FILE}: {e}");
+                }
+            }
+        }
+    }
+    crate::rt::call_original(c, SCORE_SCREEN.at());
 }
 
 /// Called once at the existing menu progress hook, before the original mutates the result.
@@ -193,6 +268,29 @@ mod tests {
     }
 
     #[test]
+    fn precinct_results_require_a_valid_solo_first_score_screen() {
+        let win = PrecinctOutcome { map: 2, level: 3, difficulty: 1, progress: 1, goal: 0, state: 0xd, players: 1, network: false, precinct_mode: true, first_score: true };
+        let mut stats = Stats::default();
+        for outcome in [
+            PrecinctOutcome { map: 6, ..win },
+            PrecinctOutcome { level: 10, ..win },
+            PrecinctOutcome { difficulty: 4, ..win },
+            PrecinctOutcome { state: 4, ..win },
+            PrecinctOutcome { players: 2, ..win },
+            PrecinctOutcome { network: true, ..win },
+            PrecinctOutcome { precinct_mode: false, ..win },
+            PrecinctOutcome { first_score: false, ..win },
+        ] {
+            assert!(!stats.record_precinct(outcome));
+        }
+        assert!(stats.record_precinct(win));
+        assert!(stats.record_precinct(PrecinctOutcome { progress: 0, ..win }));
+        assert_eq!(stats.precinct_wins[2], 1);
+        assert_eq!(stats.precinct_losses[2], 1);
+        assert_eq!(stats.precinct_difficulties[2], 2);
+    }
+
+    #[test]
     fn disk_persistence_and_invalid_file_protection() {
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("fcop-progress-{}-{nonce}", std::process::id()));
@@ -204,6 +302,15 @@ mod tests {
         assert!(tracker.stats.record(win()));
         tracker.save(&dir).unwrap();
         assert_eq!(Tracker::load(&dir).stats.recorded_wins, 2);
+        assert!(tracker.stats.record_precinct(PrecinctOutcome {
+            map: 2, level: 3, difficulty: 1, progress: 1, goal: 0,
+            state: 0xd, players: 1, network: false, precinct_mode: true, first_score: true,
+        }));
+        tracker.save(&dir).unwrap();
+        let loaded = Tracker::load(&dir);
+        assert_eq!(loaded.stats.recorded_wins, 2);
+        assert_eq!(loaded.stats.precinct_wins[2], 1);
+        assert_eq!(loaded.stats.precinct_difficulties[2], 2);
         let unsupported = br#"{"version":999}"#;
         std::fs::write(dir.join(FILE), unsupported).unwrap();
         let invalid = Tracker::load(&dir);
@@ -220,6 +327,9 @@ mod tests {
         assert_eq!(stats.difficulty_mask(0), Some(2));
         assert_eq!(stats.mission_wins, [0; MISSIONS]);
         assert_eq!(stats.mission_losses, [0; MISSIONS]);
+        assert_eq!(stats.precinct_wins, [0; PRECINCT_MAPS]);
+        assert_eq!(stats.precinct_losses, [0; PRECINCT_MAPS]);
+        assert_eq!(stats.precinct_difficulties, [0; PRECINCT_MAPS]);
     }
 
     #[test]
