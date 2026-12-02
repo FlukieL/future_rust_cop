@@ -76,7 +76,7 @@ fn load_launcher_settings() {
         // Launcher settings are applied before any threads start.
         unsafe { std::env::set_var("FCOP_PAD_LOG", "1"); }
     }
-    for (name, enabled) in [("FCOP_MUSIC", settings.music_enabled), ("FCOP_MODERN_UI", settings.modern_ui)] {
+    for (name, enabled) in [("FCOP_MUSIC", settings.music_enabled), ("FCOP_MODERN_UI", settings.modern_ui), ("FCOP_ALT_MENU", settings.alternative_menu)] {
         if std::env::var_os(name).is_none() {
             // This occurs before threads are started.
             unsafe { std::env::set_var(name, if enabled { "1" } else { "0" }); }

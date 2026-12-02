@@ -1,0 +1,632 @@
+//! Opt-in alternative menu shell.
+//!
+//! The game still owns the central menu and its input. This independent layer is a place
+//! for future native panels without modifying the game's menu or shipping its artwork.
+//! Coordinates below describe a 16:9 canvas; the central 4:3 game frame covers its middle.
+
+use super::dialog::font::{FIRST, GLYPHS};
+use crate::ver::Us;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+pub const WIDTH: u32 = 960;
+pub const HEIGHT: u32 = 540;
+
+/// The alternative menu's views. The classic view remains available as a fallback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Section {
+    Mission = 0,
+    Loadout = 1,
+    Multiplayer = 2,
+    Settings = 3,
+    Stats = 4,
+    Classic = 5,
+}
+
+impl Section {
+    pub const ALL: [Self; 6] = [Self::Mission, Self::Loadout, Self::Multiplayer, Self::Settings, Self::Stats, Self::Classic];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mission => "MISSION",
+            Self::Loadout => "LOADOUT",
+            Self::Multiplayer => "MULTIPLAYER",
+            Self::Settings => "SETTINGS",
+            Self::Classic => "CLASSIC",
+            Self::Stats => "STATS",
+        }
+    }
+}
+
+static SECTION: AtomicU8 = AtomicU8::new(0);
+/// 0 hidden, 1 Xbox, 2 PlayStation.
+static HINT: AtomicU8 = AtomicU8::new(0);
+
+pub fn hint() -> u8 {
+    HINT.load(Ordering::Relaxed)
+}
+
+pub fn set_hint(sony: Option<bool>) {
+    let value = match sony {
+        None => 0,
+        Some(sony) => match super::dialog::controller_glyphs::style() {
+            1 => 1,
+            2 => 2,
+            _ => if sony { 2 } else { 1 },
+        },
+    };
+    HINT.store(value, Ordering::Relaxed);
+}
+
+pub fn section() -> Section {
+    Section::ALL.get(SECTION.load(Ordering::Relaxed) as usize).copied().unwrap_or(Section::Mission)
+}
+
+pub fn select(section: Section) {
+    SECTION.store(section as u8, Ordering::Relaxed);
+}
+
+pub fn cycle(forward: bool) {
+    let index = section() as usize;
+    select(Section::ALL[(index + if forward { 1 } else { Section::ALL.len() - 1 }) % Section::ALL.len()]);
+}
+
+/// The navigation bar occupies the unused top edge of the original 640x480 menu.
+pub fn tab_at(x: i32, y: i32) -> Option<Section> {
+    if !(0..640).contains(&x) || !(0..26).contains(&y) {
+        return None;
+    }
+    Section::ALL.iter().enumerate().find_map(|(i, &s)| {
+        let left = (i * 640 / Section::ALL.len()) as i32;
+        let right = ((i + 1) * 640 / Section::ALL.len()) as i32;
+        (x >= left && x < right).then_some(s)
+    })
+}
+
+/// Whether a point in the original menu belongs to the selected view.
+/// The original menu remains authoritative for the actual hit test and actions.
+pub fn visible(section: Section, sky_captain: bool, x: i32, y: i32) -> bool {
+    if !(0..640).contains(&x) || !(26..480).contains(&y) {
+        return false;
+    }
+    match section {
+        Section::Classic => true,
+        Section::Stats => false,
+        Section::Loadout => y >= 326 && (!sky_captain || x < 320),
+        Section::Mission => (y < 326 && (x >= 260 || y < 145)) || (sky_captain && y >= 326 && x >= 320),
+        Section::Multiplayer => y < 326 && (x >= 260 || (145..220).contains(&y)),
+        Section::Settings => y < 326 && x < 260 && y >= 220,
+    }
+}
+
+/// Filter an existing game's menu item using its centre.
+pub fn item_visible(section: Section, sky_captain: bool, rect: (i32, i32, i32, i32)) -> bool {
+    visible(section, sky_captain, rect.0 + rect.2 / 2, rect.1 + rect.3 / 2)
+}
+
+/// A source panel and its destination in the 640x480 alternative menu.
+#[derive(Clone, Copy, Debug)]
+struct Panel {
+    src: (i32, i32, i32, i32),
+    dst: (i32, i32, i32, i32),
+}
+
+fn panel(section: Section, _sky_captain: bool, single_player: bool) -> Option<Panel> {
+    match section {
+        Section::Loadout if single_player => Some(Panel {
+            src: (0, 326, 320, 154),
+            dst: (32, 110, 576, 277),
+        }),
+        Section::Loadout => Some(Panel {
+            src: (0, 326, 640, 154),
+            dst: (0, 170, 640, 154),
+        }),
+        Section::Settings => Some(Panel {
+            src: (50, 220, 210, 106),
+            dst: (120, 100, 400, 202),
+        }),
+        _ => None,
+    }
+}
+
+/// Map a displayed position back to the original game coordinates.
+pub fn source_point(section: Section, sky_captain: bool, single_player: bool, x: i32, y: i32) -> Option<(i32, i32)> {
+    if let Some(p) = panel(section, sky_captain, single_player) {
+        let (dx, dy, dw, dh) = p.dst;
+        if x < dx || y < dy || x >= dx + dw || y >= dy + dh {
+            return None;
+        }
+        let (sx, sy, sw, sh) = p.src;
+        let point = (sx + (x - dx) * sw / dw, sy + (y - dy) * sh / dh);
+        return visible(section, sky_captain, point.0, point.1).then_some(point);
+    }
+    visible(section, sky_captain, x, y).then_some((x, y))
+}
+
+/// Map an original game item to its displayed rectangle.
+pub fn display_rect(section: Section, sky_captain: bool, single_player: bool, rect: (i32, i32, i32, i32)) -> Option<(i32, i32, i32, i32)> {
+    if !item_visible(section, sky_captain, rect) {
+        return None;
+    }
+    let Some(p) = panel(section, sky_captain, single_player) else { return Some(rect) };
+    let (sx, sy, sw, sh) = p.src;
+    let (cx, cy) = (rect.0 + rect.2 / 2, rect.1 + rect.3 / 2);
+    if cx < sx || cx >= sx + sw || cy < sy || cy >= sy + sh {
+        return None;
+    }
+    let (dx, dy, dw, dh) = p.dst;
+    let x0 = dx + (rect.0 - sx) * dw / sw;
+    let y0 = dy + (rect.1 - sy) * dh / sh;
+    let x1 = dx + (rect.0 + rect.2 - sx) * dw / sw;
+    let y1 = dy + (rect.1 + rect.3 - sy) * dh / sh;
+    Some((x0, y0, x1 - x0, y1 - y0))
+}
+
+/// Compose the game's live 640x480 picture into the selected section.
+pub fn compose(source: &[u32], section: Section, sky_captain: bool, single_player: bool) -> Option<Vec<u32>> {
+    compose_with_hint(source, section, sky_captain, single_player, hint())
+}
+
+fn compose_with_hint(source: &[u32], section: Section, sky_captain: bool, single_player: bool, hint_style: u8) -> Option<Vec<u32>> {
+    if source.len() != 640 * 480 {
+        return None;
+    }
+    let mut pixels = vec![0x00060e20; 640 * 480];
+    for y in 26..480 {
+        for x in 0..640 {
+            if let Some((sx, sy)) = source_point(section, sky_captain, single_player, x, y) {
+                pixels[y as usize * 640 + x as usize] = source[sy as usize * 640 + sx as usize];
+            }
+        }
+    }
+    for (index, item) in Section::ALL.iter().enumerate() {
+        let left = index * 640 / Section::ALL.len();
+        let right = (index + 1) * 640 / Section::ALL.len();
+        let colour = if *item == section { 0x0015466b } else { 0x000b1b31 };
+        for y in 0..26 {
+            for x in left..right - 1 {
+                pixels[y * 640 + x] = if y == 25 { 0x000b9bd0 } else { colour };
+            }
+        }
+        for (i, byte) in item.label().bytes().enumerate() {
+            if let Some(glyph) = byte.checked_sub(FIRST).and_then(|n| GLYPHS.get(n as usize)) {
+                for (dy, row) in glyph.iter().enumerate() {
+                    for dx in 0..8 {
+                        if row & (1 << dx) != 0 {
+                            pixels[(9 + dy) * 640 + left + 8 + i * 8 + dx] = 0x00b4e8ff;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(playstation) = match hint_style { 1 => Some(false), 2 => Some(true), _ => None } {
+        for (ox, label) in [
+            (2usize, if playstation { "L1" } else { "LB" }),
+            (596usize, if playstation { "R1" } else { "RB" }),
+        ] {
+            // The atlas artwork has too much padding at this size. Use a large, high-contrast
+            // text badge so the shoulder labels remain legible at the game's native resolution.
+            for y in 28..50usize {
+                for x in ox..ox + 42 {
+                    pixels[y * 640 + x] = if y == 28 || y == 49 || x == ox || x == ox + 41 {
+                        0x00ffffff
+                    } else {
+                        0x00bcecff
+                    };
+                }
+            }
+            for (i, byte) in label.bytes().enumerate() {
+                let glyph = &GLYPHS[(byte - FIRST) as usize];
+                for (dy, row) in glyph.iter().enumerate() {
+                    for dx in 0..8usize {
+                        if row & (1 << dx) != 0 {
+                            for py in 0..2 {
+                                for px in 0..2 {
+                                    pixels[(31 + dy * 2 + py) * 640 + ox + 5 + i * 16 + dx * 2 + px] = 0x0007182d;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Some(pixels)
+}
+
+/// Draw the read-only recorded statistics into the central 640x480 frame.
+pub fn draw_stats(pixels: &mut [u32], progress: &Progress) {
+    if pixels.len() != 640 * 480 {
+        return;
+    }
+    fn text(pixels: &mut [u32], x: usize, y: usize, value: &str, colour: u32, scale: usize) {
+        for (i, byte) in value.bytes().enumerate() {
+            let Some(glyph) = byte.checked_sub(FIRST).and_then(|n| GLYPHS.get(n as usize)) else { continue };
+            for (dy, row) in glyph.iter().enumerate() {
+                for dx in 0..8usize {
+                    if row & (1 << dx) == 0 { continue; }
+                    for py in 0..scale {
+                        for px in 0..scale {
+                            let xx = x + (i * 8 + dx) * scale + px;
+                            let yy = y + dy * scale + py;
+                            if xx < 640 && yy < 480 {
+                                pixels[yy * 640 + xx] = colour;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for y in 54..420 {
+        for x in 48..592 {
+            pixels[y * 640 + x] = if y == 54 || y == 419 || x == 48 || x == 591 {
+                0x001577a8
+            } else {
+                0x000a192f
+            };
+        }
+    }
+    let heading = 0x00b4e8ff;
+    let detail = 0x00d7eaff;
+    text(pixels, 72, 78, "CRIME WAR STATISTICS", heading, 2);
+    text(pixels, 72, 125, "RECORDED SOLO RESULTS", heading, 1);
+    let mission = progress.crime_selected.map_or_else(|| "UNKNOWN".to_string(), |m| (m + 1).to_string());
+    text(pixels, 72, 161, &format!("SELECTED MISSION: {mission}"), detail, 2);
+    text(pixels, 72, 205, &format!("MISSION WINS:   {}", progress.mission_wins), detail, 2);
+    text(pixels, 72, 239, &format!("MISSION LOSSES: {}", progress.mission_losses), detail, 2);
+    text(pixels, 72, 283, "WIN DIFFICULTIES:", heading, 2);
+    let mask = progress.recorded_difficulties.unwrap_or(0);
+    let labels = [(0, "PROFI"), (1, "NORMAL"), (2, "CODE 2"), (3, "CODE 3")];
+    let names: Vec<&str> = labels.iter().filter_map(|&(bit, name)| (mask & (1 << bit) != 0).then_some(name)).collect();
+    let difficulties = if names.is_empty() { "UNKNOWN".to_string() } else { names.join(", ") };
+    text(pixels, 72, 310, &difficulties, detail, 2);
+    text(pixels, 72, 355, &format!("TOTAL RECORDED WINS: {}", progress.recorded_wins), detail, 1);
+    text(pixels, 72, 379, "OLDER RESULTS MAY NOT BE RECORDED", heading, 1);
+}
+
+/// Whether the launcher enabled this preview (classic remains the default).
+pub fn enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("FCOP_ALT_MENU").is_ok_and(|v| v == "1"))
+}
+
+/// Read-only view of the game's menu progress. It is deliberately independent of the
+/// renderer so future panels can consume the same state without owning the save data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Progress {
+    pub mode: Mode,
+    /// The original menu's one-player Precinct Assault layout shows Sky Captain.
+    pub sky_captain: bool,
+    pub single_player: bool,
+    /// Recorded wins are installation-wide and exclude historical completions.
+    pub recorded_wins: u64,
+    /// Difficulties observed for the currently selected Crime War mission.
+    pub recorded_difficulties: Option<u8>,
+    /// Results observed since per-mission tracking was introduced.
+    pub mission_wins: u64,
+    pub mission_losses: u64,
+    /// Highest unlocked Crime War mission index; 8 means the campaign is complete.
+    pub crime_war: u8,
+    /// Selected Crime War mission index.
+    pub crime_selected: Option<u8>,
+    /// Selected Precinct Assault map, or None if the game's value is invalid.
+    pub precinct_map: Option<u8>,
+    /// Highest unlocked level of the selected map; 10 means it is complete.
+    pub precinct_level: Option<u8>,
+    /// Selected level of the selected Precinct Assault map.
+    pub precinct_selected: Option<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    CrimeWar,
+    PrecinctAssault,
+    Unknown,
+}
+
+impl Progress {
+    /// Decode only the documented fields from the game's shared progress block.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < 19 {
+            return None;
+        }
+        let map = (bytes[0] < 6).then_some(bytes[0]);
+        let level = map.and_then(|m| {
+            let value = bytes[7 + m as usize];
+            (value <= 10).then_some(value)
+        });
+        Some(Self {
+            mode: match bytes[3] {
+                1 => Mode::CrimeWar,
+                0 => Mode::PrecinctAssault,
+                _ => Mode::Unknown,
+            },
+            sky_captain: false,
+            single_player: false,
+            recorded_wins: 0,
+            recorded_difficulties: None,
+            mission_wins: 0,
+            mission_losses: 0,
+            crime_war: bytes[2],
+            crime_selected: (bytes[1] < 8).then_some(bytes[1]),
+            precinct_map: map,
+            precinct_level: level,
+            precinct_selected: map.and_then(|m| {
+                let value = bytes[13 + m as usize];
+                (value < 10).then_some(value)
+            }),
+        })
+    }
+}
+
+/// Snapshot the live game's progress only while its initialized main menu is active.
+pub fn progress() -> Option<Progress> {
+    let mut progress = Progress::decode(super::mem().slice(Us(0x511e00).at(), 19))?;
+    let layout = super::mem().rd32(Us(0x511e44).at());
+    progress.sky_captain = layout == Us(0x4888f8).at();
+    // Network layouts can report one local player while still showing two loadouts.
+    progress.single_player = layout == Us(0x4888c8).at() || progress.sky_captain;
+    let stats = super::progress_stats::snapshot();
+    progress.recorded_wins = stats.recorded_wins;
+    progress.recorded_difficulties = progress.crime_selected.and_then(|m| stats.difficulty_mask(m as usize));
+    if let Some(mission) = progress.crime_selected {
+        progress.mission_wins = stats.mission_wins[mission as usize];
+        progress.mission_losses = stats.mission_losses[mission as usize];
+    }
+    Some(progress)
+}
+
+struct Canvas {
+    pixels: Vec<u32>,
+}
+
+impl Canvas {
+    fn new() -> Self {
+        Self { pixels: vec![0; (WIDTH * HEIGHT) as usize] }
+    }
+
+    fn rect(&mut self, x: u32, y: u32, w: u32, h: u32, colour: u32) {
+        for yy in y.min(HEIGHT)..y.saturating_add(h).min(HEIGHT) {
+            for xx in x.min(WIDTH)..x.saturating_add(w).min(WIDTH) {
+                self.pixels[(yy * WIDTH + xx) as usize] = colour;
+            }
+        }
+    }
+
+    fn text(&mut self, x: u32, y: u32, text: &str, colour: u32) {
+        for (i, byte) in text.bytes().enumerate() {
+            let Some(glyph) = byte.checked_sub(FIRST).and_then(|n| GLYPHS.get(n as usize)) else { continue };
+            for (dy, row) in glyph.iter().enumerate() {
+                for dx in 0..8 {
+                    if row & (1 << dx) != 0 {
+                        self.rect(x + i as u32 * 8 + dx, y + dy as u32, 1, 1, colour);
+                    }
+                }
+            }
+        }
+    }
+
+    fn panel(&mut self, x: u32, y: u32, w: u32, h: u32, title: &str, detail: &str) {
+        self.rect(x, y, w, h, 0x00142d4a);
+        self.rect(x + 1, y + 1, w.saturating_sub(2), h.saturating_sub(2), 0x00091427);
+        self.rect(x + 1, y + 1, w.saturating_sub(2), 2, 0x000b9bd0);
+        self.text(x + 10, y + 12, title, 0x009bdfff);
+        self.text(x + 10, y + 32, detail, 0x00537c9e);
+    }
+}
+
+/// Background artwork and live progress panels; the game frame is drawn on top.
+pub fn background(progress: &Progress) -> Vec<u32> {
+    let mode = match progress.mode {
+        Mode::CrimeWar => "CRIME WAR",
+        Mode::PrecinctAssault => "PRECINCT",
+        Mode::Unknown => "UNKNOWN",
+    };
+    let crime = match progress.crime_war {
+        0..=7 => format!("{}/8", progress.crime_war + 1),
+        8 => "COMPLETE".to_string(),
+        _ => "UNKNOWN".to_string(),
+    };
+    let precinct = match progress.precinct_level {
+        Some(level @ 0..=9) => format!("{}/10", level + 1),
+        Some(10) => "COMPLETE".to_string(),
+        _ => "UNKNOWN".to_string(),
+    };
+    let map = progress.precinct_map.map_or_else(|| "MAP ?".to_string(), |m| format!("MAP {}", m + 1));
+    let mut canvas = Canvas::new();
+    for y in 0..HEIGHT {
+        let blue = 18 + y * 12 / HEIGHT;
+        canvas.rect(0, y, WIDTH, 1, 0x00050b00 | blue);
+    }
+    canvas.panel(8, 24, 104, 92, "FUTURE COP", "L.A.P.D.");
+    canvas.panel(8, 130, 104, 82, "MODE", mode);
+    canvas.panel(848, 24, 104, 92, "CRIME WAR", "UNLOCKED");
+    canvas.text(858, 72, &crime, 0x009bdfff);
+    let selected = progress.crime_selected.map_or_else(|| "SELECT ?".to_string(), |n| format!("SELECT {}", n + 1));
+    canvas.text(858, 88, &selected, 0x00537c9e);
+    canvas.panel(848, 130, 104, 92, "PRECINCT", "UNLOCKED");
+    canvas.text(858, 178, &precinct, 0x009bdfff);
+    let selected = progress.precinct_selected.map_or_else(|| "LV ?".to_string(), |n| format!("LV {}", n + 1));
+    canvas.text(858, 194, &format!("{} {}", map, selected), 0x00537c9e);
+    canvas.pixels
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shoulder_badges_are_visible_only_after_controller_input() {
+        let source = vec![0; 640 * 480];
+        let hidden = compose_with_hint(&source, Section::Mission, false, false, 0).unwrap();
+        let xbox = compose_with_hint(&source, Section::Mission, false, false, 1).unwrap();
+        let playstation = compose_with_hint(&source, Section::Mission, false, false, 2).unwrap();
+        for x in [2, 596] {
+            assert_ne!(hidden[28 * 640 + x], xbox[28 * 640 + x]);
+            assert_eq!(xbox[28 * 640 + x], 0x00ffffff);
+        }
+        assert_ne!(xbox, playstation);
+    }
+
+    #[test]
+    fn tabs_and_sections_expose_expected_controls() {
+        assert_eq!(tab_at(0, 0), Some(Section::Mission));
+        assert_eq!(tab_at(106, 25), Some(Section::Loadout));
+        assert_eq!(tab_at(426, 25), Some(Section::Stats));
+        assert_eq!(tab_at(639, 25), Some(Section::Classic));
+        assert_eq!(tab_at(640, 0), None);
+        assert_eq!(tab_at(0, 26), None);
+
+        assert!(visible(Section::Mission, false, 484, 303));
+        assert!(!visible(Section::Mission, false, 160, 162));
+        assert!(visible(Section::Multiplayer, false, 160, 162));
+        assert!(!visible(Section::Multiplayer, false, 160, 245));
+        assert!(visible(Section::Settings, false, 160, 245));
+        assert!(visible(Section::Loadout, false, 100, 400));
+        assert!(!visible(Section::Loadout, false, 484, 303));
+        assert!(visible(Section::Classic, false, 100, 400));
+        assert!(visible(Section::Classic, false, 484, 303));
+    }
+
+    #[test]
+    fn composition_hides_other_sections_and_keeps_classic_frame() {
+        let source = vec![0x00123456; 640 * 480];
+        assert!(compose(&source[..10], Section::Mission, false, false).is_none());
+        let mission = compose(&source, Section::Mission, false, false).unwrap();
+        let loadout = compose(&source, Section::Loadout, false, false).unwrap();
+        let classic = compose(&source, Section::Classic, false, false).unwrap();
+        assert_eq!(mission[303 * 640 + 484], source[303 * 640 + 484]);
+        assert_ne!(mission[400 * 640 + 100], source[400 * 640 + 100]);
+        assert_eq!(loadout[244 * 640 + 100], source[400 * 640 + 100]);
+        assert_ne!(loadout[400 * 640 + 100], source[400 * 640 + 100]);
+        assert_eq!(classic[400 * 640 + 100], source[400 * 640 + 100]);
+    }
+
+    #[test]
+    fn centered_panels_map_input_and_focus_back_to_game_coordinates() {
+        for (section, sky, rect) in [
+            (Section::Settings, false, (74, 236, 160, 18)),
+            (Section::Loadout, true, (100, 350, 20, 20)),
+            (Section::Loadout, false, (450, 350, 20, 20)),
+        ] {
+            let (x, y, w, h) = display_rect(section, sky, sky, rect).unwrap();
+            let (sx, sy) = source_point(section, sky, sky, x + w / 2, y + h / 2).unwrap();
+            assert!(sx >= rect.0 && sx < rect.0 + rect.2);
+            assert!(sy >= rect.1 && sy < rect.1 + rect.3);
+            assert_eq!(source_point(section, sky, sky, 10, 40), None);
+        }
+    }
+
+    #[test]
+    fn single_player_loadout_excludes_cropped_right_panel() {
+        let right = (450, 350, 20, 20);
+        assert!(display_rect(Section::Loadout, false, true, right).is_none());
+        assert!(display_rect(Section::Loadout, false, false, right).is_some());
+        assert_eq!(source_point(Section::Loadout, false, true, 31, 200), None);
+    }
+
+    #[test]
+    fn sky_captain_moves_to_mission_without_hiding_player_two_loadout() {
+        for x in [320, 335, 420, 639] {
+            assert!(visible(Section::Mission, true, x, 470));
+            assert!(!visible(Section::Loadout, true, x, 470));
+            assert!(!visible(Section::Mission, false, x, 470));
+            assert!(visible(Section::Loadout, false, x, 470));
+            assert!(visible(Section::Classic, true, x, 470));
+        }
+        let arrow = (328, 455, 12, 20);
+        assert!(item_visible(Section::Mission, true, arrow));
+        assert!(!item_visible(Section::Loadout, true, arrow));
+        assert!(item_visible(Section::Loadout, false, arrow));
+        let source = vec![0x00123456; 640 * 480];
+        let mission = compose(&source, Section::Mission, true, true).unwrap();
+        let loadout = compose(&source, Section::Loadout, true, true).unwrap();
+        assert_eq!(mission[400 * 640 + 400], source[400 * 640 + 400]);
+        assert_ne!(loadout[400 * 640 + 400], source[400 * 640 + 400]);
+    }
+
+    #[test]
+    fn stats_screen_is_read_only_and_displays_recorded_values() {
+        assert!(!visible(Section::Stats, false, 484, 303));
+        assert!(display_rect(Section::Stats, false, false, (100, 100, 20, 20)).is_none());
+        let source = vec![0; 640 * 480];
+        let mut progress = Progress::decode(&[0; 19]).unwrap();
+        let mut unknown = compose_with_hint(&source, Section::Stats, false, false, 0).unwrap();
+        draw_stats(&mut unknown, &progress);
+        progress.mission_wins = 3;
+        progress.recorded_difficulties = Some(2);
+        let mut recorded = compose_with_hint(&source, Section::Stats, false, false, 0).unwrap();
+        draw_stats(&mut recorded, &progress);
+        assert_ne!(unknown, recorded);
+    }
+
+    #[test]
+    fn background_has_expected_size_and_panels() {
+        let pixels = background(&Progress::decode(&[0; 19]).unwrap());
+        assert_eq!(pixels.len(), (WIDTH * HEIGHT) as usize);
+        assert_ne!(pixels[(24 * WIDTH + 8) as usize], pixels[0]);
+    }
+
+    #[test]
+    fn decodes_progress_and_rejects_invalid_indices() {
+        assert_eq!(Progress::decode(&[0; 18]), None);
+        let mut bytes = [0; 19];
+        bytes[0] = 3;
+        bytes[1] = 4;
+        bytes[2] = 8;
+        bytes[3] = 1;
+        bytes[10] = 10;
+        bytes[16] = 5;
+        assert_eq!(Progress::decode(&bytes), Some(Progress {
+            mode: Mode::CrimeWar,
+            sky_captain: false,
+            single_player: false,
+            recorded_wins: 0,
+            recorded_difficulties: None,
+            mission_wins: 0,
+            mission_losses: 0,
+            crime_war: 8,
+            crime_selected: Some(4),
+            precinct_map: Some(3),
+            precinct_level: Some(10),
+            precinct_selected: Some(5),
+        }));
+        bytes[0] = 6;
+        bytes[3] = 2;
+        let state = Progress::decode(&bytes).unwrap();
+        assert_eq!(state.mode, Mode::Unknown);
+        assert_eq!(state.precinct_map, None);
+        assert_eq!(state.precinct_level, None);
+        assert_eq!(state.precinct_selected, None);
+        bytes[0] = 3;
+        bytes[1] = 8;
+        bytes[10] = 11;
+        bytes[16] = 10;
+        let state = Progress::decode(&bytes).unwrap();
+        assert_eq!(state.crime_selected, None);
+        assert_eq!(state.precinct_level, None);
+        assert_eq!(state.precinct_selected, None);
+    }
+
+    #[test]
+    fn progress_changes_are_visible_in_rendered_panels() {
+        let mut bytes = [0; 19];
+        let first = background(&Progress::decode(&bytes).unwrap());
+        bytes[2] = 8;
+        bytes[3] = 1;
+        bytes[7] = 10;
+        let complete = background(&Progress::decode(&bytes).unwrap());
+        assert_ne!(first, complete);
+    }
+
+    #[test]
+    fn drawing_clips_to_canvas() {
+        let mut canvas = Canvas::new();
+        canvas.rect(WIDTH - 1, HEIGHT - 1, 10, 10, 123);
+        assert_eq!(canvas.pixels.last(), Some(&123));
+        assert_eq!(canvas.pixels.iter().filter(|&&p| p == 123).count(), 1);
+    }
+}

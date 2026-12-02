@@ -57,6 +57,7 @@ mod windows {
     const SFX_VOLUME: i32 = 138;
     const MUSIC_VOLUME: i32 = 139;
     const MOVIE_VOLUME: i32 = 140;
+    const ALT_MENU: i32 = 141;
     /// Trackbar TBM_GETPOS is WM_USER.
     const TBM_GETPOS: u32 = WM_USER;
     const FINISHED: u32 = WM_APP + 1;
@@ -82,7 +83,7 @@ mod windows {
     const MUTED: u32 = 0x00ccad80;
     const TAB_NAMES: [&str; 6] = ["GENERAL", "VIDEO", "AUDIO", "GAMEPAD", "SAVES", "TOOLS"];
     const TAB_CONTROLS: [&[i32]; 6] = [
-        &[ISO, BROWSE_ISO, MODERN, SKIP_INTRO, 200],
+        &[ISO, BROWSE_ISO, MODERN, ALT_MENU, SKIP_INTRO, 200],
         &[RESOLUTION, FRAME_RATE, MSAA, FILTER, VSYNC, FPS, FULLSCREEN, 201, 202, 203, 204],
         &[MUSIC, MUSIC_PATH, BROWSE_MUSIC, MUSIC_LIST, SFX_VOLUME, MUSIC_VOLUME, MOVIE_VOLUME, 210, 211, 212, 213, 214],
         &[RUMBLE, STEAM_INPUT, PAD_LOG, RESET_PAD, 205, 209],
@@ -143,6 +144,7 @@ mod windows {
                 music_enabled: checked(hwnd, MUSIC),
                 music_path: text(GetDlgItem(hwnd, MUSIC_PATH)),
                 modern_ui: checked(hwnd, MODERN),
+                alternative_menu: checked(hwnd, ALT_MENU),
                 pad_log: checked(hwnd, PAD_LOG),
                 window_position: if IsIconic(hwnd) == 0 {
                     let mut rect: RECT = std::mem::zeroed();
@@ -708,8 +710,9 @@ mod windows {
             child("STATIC", "PC disc image", 0, 200, 20, 90, 200, 22);
             child("EDIT", &saved.iso, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32, ISO, 20, 115, 490, 25);
             button("Browse...", BROWSE_ISO, 520, 115, 110);
-            child("BUTTON", "Modern dialogs (preview; menus remain classic)", WS_TABSTOP | BS_AUTOCHECKBOX as u32, MODERN, 20, 155, 600, 24);
-            child("BUTTON", "Skip intro videos", WS_TABSTOP | BS_AUTOCHECKBOX as u32, SKIP_INTRO, 20, 190, 250, 24);
+            child("BUTTON", "Modern dialogs (preview)", WS_TABSTOP | BS_AUTOCHECKBOX as u32, MODERN, 20, 155, 600, 24);
+            child("BUTTON", "Alternative menu shell (widescreen preview)", WS_TABSTOP | BS_AUTOCHECKBOX as u32, ALT_MENU, 20, 190, 600, 24);
+            child("BUTTON", "Skip intro videos", WS_TABSTOP | BS_AUTOCHECKBOX as u32, SKIP_INTRO, 20, 225, 250, 24);
 
             for (id, label_id, label, y) in [
                 (SFX_VOLUME, 212, "Sound effects", 90),
@@ -729,6 +732,7 @@ mod windows {
             child("STATIC", "Close the game and press Save to apply audio settings.", 0, 211, 20, 435, 610, 24);
             check(hwnd, MUSIC, saved.music_enabled);
             check(hwnd, MODERN, saved.modern_ui);
+            check(hwnd, ALT_MENU, saved.alternative_menu);
 
             child("STATIC", "Resolution (window or WIDTHxHEIGHT)", 0, 201, 20, 100, 280, 22);
             child("EDIT", "window", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32, RESOLUTION, 320, 100, 180, 25);

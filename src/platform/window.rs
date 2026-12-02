@@ -61,6 +61,8 @@ struct App {
     /// Latest player-one Start state and the state currently sent as Escape.
     player_start: bool,
     pad_escape: bool,
+    /// Mouse presses consumed by alternative-menu tabs or hidden areas.
+    menu_consumed: [bool; 5],
     /// where the next picture goes (a mark of FCOP_RECORD, F11)
     mark_shot: Option<String>,
 }
@@ -125,6 +127,7 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> R {
                     pad_focus: false,
                     player_start: false,
                     pad_escape: false,
+                    menu_consumed: [false; 5],
                     mark_shot: None,
                 },
             }
@@ -169,6 +172,15 @@ pub fn pump(wait: Duration) {
         }
         super::menumusic::poll();
         let step = super::menupad::step(&mut h.app.input);
+        let progress = if super::alternative_menu::enabled() && step.main_menu {
+            super::alternative_menu::progress()
+        } else {
+            None
+        };
+        if h.app.gl.as_mut().is_some_and(|gl| gl.set_menu_shell(progress)) {
+            h.app.overlay_changed = true;
+            h.app.draw();
+        }
         // In the main menu, Start must come from the same controller as navigation.
         // During gameplay, keep the existing player-one pause behavior.
         let start = if step.main_menu { step.start } else { h.app.player_start };
@@ -702,6 +714,21 @@ impl App {
         }
     }
 
+    /// Whether alternative-menu input is active rather than dialog or video input.
+    fn menu_interactive(&self) -> bool {
+        !super::dialog::any_open() && self.gl.as_ref().is_some_and(Gl::menu_interactive)
+    }
+
+    /// Whether the physical cursor is inside the displayed game frame.
+    fn cursor_in_frame(&self) -> bool {
+        let (Some(win), Some(gl)) = (&self.window, &self.gl) else { return false };
+        let size = win.inner_size();
+        let (w, h) = (gl.shown.1, gl.shown.2);
+        let (x, y, scale) = fit(w, h, size.width.max(1), size.height.max(1));
+        self.cursor.x >= x && self.cursor.x < x + w as f64 * scale
+            && self.cursor.y >= y && self.cursor.y < y + h as f64 * scale
+    }
+
     /// The cursor in frame pixels.
     fn frame_pos(&self) -> (i32, i32) {
         let Some(win) = &self.window else { return (0, 0) };
@@ -750,7 +777,20 @@ impl ApplicationHandler for App {
                     super::menupad::mouse_moved();
                 }
                 self.cursor = position;
-                let (x, y) = self.frame_pos();
+                let (mut x, mut y) = self.frame_pos();
+                if self.menu_interactive() {
+                    (x, y) = if self.cursor_in_frame() {
+                        let progress = super::alternative_menu::progress();
+                        super::alternative_menu::source_point(
+                            super::alternative_menu::section(),
+                            progress.as_ref().is_some_and(|p| p.sky_captain),
+                            progress.as_ref().is_some_and(|p| p.single_player),
+                            x, y,
+                        ).unwrap_or((-1, -1))
+                    } else {
+                        (-1, -1)
+                    };
+                }
                 self.push(Input::Move(x, y));
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -771,7 +811,36 @@ impl ApplicationHandler for App {
                     MouseButton::Forward | MouseButton::Other(5) => 4,
                     _ => return,
                 };
-                self.push(Input::Button(b, state == ElementState::Pressed));
+                let down = state == ElementState::Pressed;
+                if down && self.menu_interactive() {
+                    let (x, y) = self.frame_pos();
+                    if !self.cursor_in_frame() {
+                        self.menu_consumed[b as usize] = true;
+                        return;
+                    }
+                    if let Some(tab) = super::alternative_menu::tab_at(x, y) {
+                        self.menu_consumed[b as usize] = true;
+                        if b == 0 {
+                            super::alternative_menu::select(tab);
+                        }
+                        return;
+                    }
+                    let progress = super::alternative_menu::progress();
+                    let Some((sx, sy)) = super::alternative_menu::source_point(
+                        super::alternative_menu::section(),
+                        progress.as_ref().is_some_and(|p| p.sky_captain),
+                        progress.as_ref().is_some_and(|p| p.single_player),
+                        x,
+                        y,
+                    ) else {
+                        self.menu_consumed[b as usize] = true;
+                        return;
+                    };
+                    self.push(Input::Move(sx, sy));
+                } else if !down && std::mem::take(&mut self.menu_consumed[b as usize]) {
+                    return;
+                }
+                self.push(Input::Button(b, down));
             }
             WindowEvent::ModifiersChanged(m) => {
                 self.alt = m.state().alt_key();

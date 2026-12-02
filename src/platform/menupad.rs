@@ -226,6 +226,7 @@ pub fn mouse_moved() {
     s.focus = None;
     s.came = None;
     s.pad_last = false;
+    super::alternative_menu::set_hint(None);
 }
 
 /// Whether the pad was used after the mouse (a dialog opened then starts with the pad's frame).
@@ -249,9 +250,10 @@ pub struct Step {
 /// After the pads were read (main thread, every pump): the menu's input from them, and the
 /// focus frame drawn around the item chosen.
 pub fn step(input: &mut VecDeque<Input>) -> Step {
-    let pad = super::dinput::menu_state();
-    let (buttons, stick) = (pad.buttons, [pad.stick[0], pad.stick[1]]);
     let main_menu = mem().rd8(MENU_UP.at()) != 0 && mem().rd32(Us(0x511fb8).at()) == 0;
+    let sectioned = main_menu && !video_playing() && !dialog::any_open() && super::alternative_menu::enabled();
+    let (pad, sony) = super::dinput::menu_state(if sectioned { 0x7fff } else { 0 });
+    let (buttons, stick) = (pad.buttons, [pad.stick[0], pad.stick[1]]);
     let mut s = STATE.lock().unwrap();
     let pressed = buttons & !s.buttons;
     let released = s.buttons & !buttons;
@@ -259,6 +261,9 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
     let d = direction(buttons, stick, s.dir.map(|(d, _)| d));
     if pressed != 0 || d.is_some() && d != s.dir.map(|(d, _)| d) {
         s.pad_last = true;
+    }
+    if sectioned && (pressed != 0 || d.is_some() || pad.start || pad.stick[2].abs().max(pad.stick[3].abs()) >= STICK) {
+        super::alternative_menu::set_hint(sony);
     }
     // a release ends what its press began, wherever the game is now
     if released & A != 0 {
@@ -301,11 +306,25 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
             overlay: None,
         };
     }
-    let items = if video || m.rd8(MENU_UP.at()) == 0 {
+    if sectioned && !s.clicked {
+        if pressed & (1 << 6) != 0 {
+            super::alternative_menu::cycle(false);
+        } else if pressed & (1 << 7) != 0 {
+            super::alternative_menu::cycle(true);
+        }
+    }
+    let mut items = if video || m.rd8(MENU_UP.at()) == 0 {
         Vec::new()
     } else {
         items()
     };
+    if sectioned {
+        let section = super::alternative_menu::section();
+        let progress = super::alternative_menu::progress();
+        let sky_captain = progress.as_ref().is_some_and(|p| p.sky_captain);
+        let single_player = progress.as_ref().is_some_and(|p| p.single_player);
+        items.retain(|&r| super::alternative_menu::display_rect(section, sky_captain, single_player, r).is_some());
+    }
     // the menu changed under the frame: no focus
     if s.focus.is_some_and(|f| !items.contains(&f)) {
         s.focus = None;
@@ -344,8 +363,16 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
         s.dir = None;
         s.came = None;
     }
-    let overlay = (s.drawn != s.focus).then(|| s.focus.map(frame_around));
-    s.drawn = s.focus;
+    let drawn = if sectioned {
+        let progress = super::alternative_menu::progress();
+        let sky_captain = progress.as_ref().is_some_and(|p| p.sky_captain);
+        let single_player = progress.as_ref().is_some_and(|p| p.single_player);
+        s.focus.and_then(|r| super::alternative_menu::display_rect(super::alternative_menu::section(), sky_captain, single_player, r))
+    } else {
+        s.focus
+    };
+    let overlay = (s.drawn != drawn).then(|| drawn.map(frame_around));
+    s.drawn = drawn;
     Step {
         start: pad.start,
         main_menu,

@@ -455,9 +455,11 @@ const MENU_BUTTONS: u32 = (1 << 2) | (1 << 3) | (0xf << 11);
 
 /// Read exactly one controller until it releases its menu controls. A neutral frame separates
 /// owners, allowing the menu to release any click before another controller takes over.
-fn select_menu_pad(pads: &[Entry], owner: &mut Option<Option<usize>>) -> Pad {
+fn select_menu_pad_with(pads: &[Entry], owner: &mut Option<Option<usize>>, extra_buttons: u32) -> Pad {
     let active = |p: &Pad, threshold: f32| {
-        p.start || p.buttons & MENU_BUTTONS != 0 || p.stick[0].abs().max(p.stick[1].abs()) >= threshold
+        p.start || p.buttons & (MENU_BUTTONS | extra_buttons) != 0
+            || p.stick[0].abs().max(p.stick[1].abs()) >= threshold
+            || (extra_buttons != 0 && p.stick[2].abs().max(p.stick[3].abs()) >= threshold)
     };
     if let Some(id) = *owner {
         if let Some(entry) = pads.iter().find(|entry| entry.id == id) {
@@ -475,11 +477,19 @@ fn select_menu_pad(pads: &[Entry], owner: &mut Option<Option<usize>>) -> Pad {
     Pad::default()
 }
 
+#[cfg(test)]
+fn select_menu_pad(pads: &[Entry], owner: &mut Option<Option<usize>>) -> Pad {
+    select_menu_pad_with(pads, owner, 0)
+}
+
 /// A single active controller's menu state. Buttons, stick and Start never come from
-/// different controllers.
-pub fn menu_state() -> Pad {
+/// different controllers. Extra buttons can claim ownership for alternative menu navigation.
+pub fn menu_state(extra_buttons: u32) -> (Pad, Option<bool>) {
     let pads = PADS.lock().unwrap();
-    select_menu_pad(&pads, &mut MENU_OWNER.lock().unwrap())
+    let mut owner = MENU_OWNER.lock().unwrap();
+    let pad = select_menu_pad_with(&pads, &mut owner, extra_buttons);
+    let sony = owner.and_then(|id| pads.iter().find(|entry| entry.id == id).map(|entry| entry.sony));
+    (pad, sony)
 }
 
 /// Forget the presses the game has not read yet (a dialog used them).
@@ -1351,6 +1361,35 @@ mod analog_tests {
         assert_eq!(super::select_menu_pad(&pads, &mut owner).buttons, 1 << 2);
         assert_eq!(super::select_menu_pad(&pads[1..], &mut owner).buttons, 0);
         assert_eq!(owner, None);
+    }
+
+    #[test]
+    fn extra_menu_buttons_can_claim_ownership_without_changing_classic_navigation() {
+        let pad = super::Entry {
+            pad: Pad { buttons: 1 << 7, ..Pad::default() },
+            pressed: 0, id: Some(1), name: String::new(), sony: false,
+        };
+        let mut owner = None;
+        assert_eq!(super::select_menu_pad_with(std::slice::from_ref(&pad), &mut owner, 0).buttons, 0);
+        assert_eq!(super::select_menu_pad_with(std::slice::from_ref(&pad), &mut owner, 1 << 7).buttons, 1 << 7);
+        assert_eq!(owner, Some(Some(1)));
+    }
+
+    #[test]
+    fn sony_fallback_can_own_menu_navigation() {
+        let pad = super::Entry {
+            pad: Pad { buttons: 1 << 11, ..Pad::default() },
+            pressed: 0, id: Some(0x4000_0001), name: "DualSense".into(), sony: true,
+        };
+        let mut owner = None;
+        assert_eq!(super::select_menu_pad_with(std::slice::from_ref(&pad), &mut owner, 0).buttons, 1 << 11);
+        assert_eq!(owner, Some(Some(0x4000_0001)));
+        let shoulder = super::Entry {
+            pad: Pad { buttons: 1 << 7, ..Pad::default() },
+            ..pad
+        };
+        owner = None;
+        assert_eq!(super::select_menu_pad_with(&[shoulder], &mut owner, 1 << 7).buttons, 1 << 7);
     }
 
     #[test]

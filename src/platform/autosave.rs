@@ -102,6 +102,7 @@ pub fn quit_menu(c: &mut Cpu) {
 
 /// Save after the game has updated its mission progress.
 pub fn mission_progress(c: &mut Cpu) {
+    super::progress_stats::record_result();
     let m = mem();
     let before = m.slice(PROGRESS.at(), SIZE).to_vec();
     let game = m.rd32(Us(0x511f80).at());

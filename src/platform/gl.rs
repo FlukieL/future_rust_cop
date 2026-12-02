@@ -25,6 +25,13 @@ pub struct Gl {
     frame: glow::Texture,
     overlay: glow::Texture,
     has_overlay: bool,
+    /// Independent widescreen menu background, lazily created when selected.
+    menu_shell: Option<glow::Texture>,
+    menu_shell_active: bool,
+    menu_progress: Option<super::alternative_menu::Progress>,
+    menu_section: Option<super::alternative_menu::Section>,
+    menu_hint: u8,
+    raw_frame: Option<Vec<u32>>,
     /// FCOP_STATS' display (`stats.rs`), made at its first picture
     stats: Option<glow::Texture>,
     video: glow::Texture,
@@ -167,13 +174,29 @@ impl Gl {
         upload(&gl, frame, &vec![0; 640 * 480], 640, 480);
         let overlay = texture(&gl, true);
         let video = texture(&gl, true);
-        let g = Gl { gl, surface, context, blit, vao, frame, overlay, has_overlay: false, stats: None, video, video_size: None, shown: (frame, 640, 480, true, 1.0), vsync };
+        let g = Gl { gl, surface, context, blit, vao, frame, overlay, has_overlay: false, menu_shell: None, menu_shell_active: false, menu_progress: None, menu_section: None, menu_hint: 0, raw_frame: None, stats: None, video, video_size: None, shown: (frame, 640, 480, true, 1.0), vsync };
         (win, g)
     }
 
     /// Show a 2D frame of 0RGB pixels.
     pub fn frame(&mut self, px: &[u32], w: u32, h: u32) {
-        upload(&self.gl, self.frame, px, w, h);
+        self.raw_frame = (w == 640 && h == 480).then(|| px.to_vec());
+        let composed = self.menu_section.and_then(|section| {
+            if w != 640 || h != 480 { return None; }
+            let progress = self.menu_progress.as_ref();
+            let mut frame = super::alternative_menu::compose(
+                px, section,
+                progress.is_some_and(|p| p.sky_captain),
+                progress.is_some_and(|p| p.single_player),
+            )?;
+            if section == super::alternative_menu::Section::Stats {
+                if let Some(progress) = progress {
+                    super::alternative_menu::draw_stats(&mut frame, progress);
+                }
+            }
+            Some(frame)
+        });
+        upload(&self.gl, self.frame, composed.as_deref().unwrap_or(px), w, h);
         self.shown = (self.frame, w, h, true, 1.0);
     }
 
@@ -182,6 +205,56 @@ impl Gl {
         if let Some((px, w, h)) = o {
             upload(&self.gl, self.overlay, px, w, h);
         }
+    }
+
+    /// Update the independent menu background when visibility or progress changes.
+    pub fn set_menu_shell(&mut self, progress: Option<super::alternative_menu::Progress>) -> bool {
+        let active = progress.is_some();
+        let mut changed = self.menu_shell_active != active;
+        self.menu_shell_active = active;
+        let section = active.then(super::alternative_menu::section);
+        let sky_captain = progress.as_ref().is_some_and(|p| p.sky_captain);
+        let old_sky_captain = self.menu_progress.as_ref().is_some_and(|p| p.sky_captain);
+        let single_player = progress.as_ref().is_some_and(|p| p.single_player);
+        let old_single_player = self.menu_progress.as_ref().is_some_and(|p| p.single_player);
+        let hint = if active { super::alternative_menu::hint() } else { 0 };
+        let stats_changed = section == Some(super::alternative_menu::Section::Stats)
+            && self.menu_progress.as_ref() != progress.as_ref();
+        if self.menu_section != section || (active && (sky_captain != old_sky_captain || single_player != old_single_player || hint != self.menu_hint || stats_changed)) {
+            self.menu_section = section;
+            self.menu_hint = hint;
+            if self.shown.0 == self.frame && self.shown.1 == 640 && self.shown.2 == 480 {
+                if let Some(raw) = &self.raw_frame {
+                    let composed = section.and_then(|s| {
+                        let mut frame = super::alternative_menu::compose(raw, s, sky_captain, single_player)?;
+                        if s == super::alternative_menu::Section::Stats {
+                            if let Some(progress) = progress.as_ref() {
+                                super::alternative_menu::draw_stats(&mut frame, progress);
+                            }
+                        }
+                        Some(frame)
+                    });
+                    upload(&self.gl, self.frame, composed.as_deref().unwrap_or(raw), 640, 480);
+                }
+            }
+            changed = true;
+        }
+        if let Some(progress) = progress {
+            if self.menu_progress.as_ref() != Some(&progress) {
+                let t = *self.menu_shell.get_or_insert_with(|| texture(&self.gl, true));
+                let pixels = super::alternative_menu::background(&progress);
+                upload(&self.gl, t, &pixels, super::alternative_menu::WIDTH, super::alternative_menu::HEIGHT);
+                self.menu_progress = Some(progress);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Whether the section UI is currently accepting input.
+    pub fn menu_interactive(&self) -> bool {
+        self.menu_section.is_some() && self.video_size.is_none()
+            && self.shown.0 == self.frame && self.shown.1 == 640 && self.shown.2 == 480
     }
 
     /// Show a video frame (0RGB, w x h), or no video.
@@ -229,6 +302,24 @@ impl Gl {
             gl.bind_vertex_array(Some(self.vao));
             gl.active_texture(glow::TEXTURE0);
             let u = |n: &'static str| uniform(gl, self.blit, n);
+            // Background stays outside the game's unchanged 4:3 frame and input coordinates.
+            if self.menu_shell_active && self.video_size.is_none() && words && fw == 640 && fh == 480 {
+                if let Some(shell) = self.menu_shell {
+                    let (sx, sy, scale) = super::window::fit(super::alternative_menu::WIDTH, super::alternative_menu::HEIGHT, w, h);
+                    let left = sx / w as f64 * 2.0 - 1.0;
+                    let top = 1.0 - sy / h as f64 * 2.0;
+                    let right = left + super::alternative_menu::WIDTH as f64 * scale / w as f64 * 2.0;
+                    let bottom = top - super::alternative_menu::HEIGHT as f64 * scale / h as f64 * 2.0;
+                    gl.uniform_4_f32(u("rect").as_ref(), left as f32, bottom as f32, right as f32, top as f32);
+                    gl.uniform_1_i32(u("tex").as_ref(), 0);
+                    gl.uniform_1_i32(u("words").as_ref(), 1);
+                    gl.uniform_1_i32(u("flip").as_ref(), 0);
+                    gl.uniform_1_f32(u("gamma").as_ref(), 1.0);
+                    gl.disable(glow::BLEND);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(shell));
+                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                }
+            }
             gl.uniform_4_f32(u("rect").as_ref(), x0 as f32, y1 as f32, x1 as f32, y0 as f32);
             gl.uniform_1_i32(u("tex").as_ref(), 0);
             gl.disable(glow::BLEND);
@@ -268,9 +359,16 @@ impl Gl {
             gl.color_mask(true, true, true, true);
         }
         let out = shot.then(|| {
-            // the picture's area of the window, top row first
-            let (rx, ry) = (ox.round() as i32, oy.round() as i32);
-            let (rw, rh) = ((fw as f64 * s).round() as i32, (fh as f64 * s).round() as i32);
+            // Include the independent shell in preview screenshots; otherwise capture the
+            // original picture area as before.
+            let (sx, sy, sw, sh) = if self.menu_shell_active && self.video_size.is_none() && words && fw == 640 && fh == 480 {
+                let (x, y, scale) = super::window::fit(super::alternative_menu::WIDTH, super::alternative_menu::HEIGHT, w, h);
+                (x, y, super::alternative_menu::WIDTH as f64 * scale, super::alternative_menu::HEIGHT as f64 * scale)
+            } else {
+                (ox, oy, fw as f64 * s, fh as f64 * s)
+            };
+            let (rx, ry) = (sx.round() as i32, sy.round() as i32);
+            let (rw, rh) = (sw.round() as i32, sh.round() as i32);
             let mut buf = vec![0u8; (rw * rh * 4) as usize];
             unsafe {
                 gl.read_pixels(rx, h as i32 - ry - rh, rw, rh, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut buf)));

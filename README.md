@@ -407,7 +407,7 @@ the command-line tools.
 When you press Play, the launcher checks the compiled cache, prepares it if necessary, and
 validates it before starting the game. The launcher closes after the game process starts.
 If a direct Windows launch finds no compatible cache, it opens the launcher instead.
-Direct launches also read the saved launcher music and dialog choices.
+Direct launches also read the saved launcher music, dialog and menu choices.
 
 **Save management** backs up and restores manual saves, autosave, save state, game settings,
 and keyboard and gamepad bindings. Backups are stored in `fcop-backups` beside the launcher.
@@ -416,9 +416,30 @@ files absent from that backup are left unchanged. Resetting gamepad bindings als
 backup first. Close the game before backing up, restoring or resetting bindings.
 
 The launcher currently supports Windows. Its **Modern dialogs (preview)** option changes
-the presentation of game dialogs while retaining their existing layout and actions; the
-main menus remain classic. A complete modern game interface and a fully compilation-free
-game executable are not yet available.
+the presentation of game dialogs while retaining their existing layout and actions.
+
+The separate **Alternative menu shell (widescreen preview)** option adds an experimental
+native shell around the original main menu. Select it in General and press Play or Save;
+it is off by default. Use the tabs or controller shoulder buttons to switch between Mission,
+Loadout, Multiplayer, Settings, Stats and the Classic fallback. These experimental views reuse
+regions of the original menu at their original positions; they are not yet fully redesigned.
+The side panels are visible on widescreen displays and show the current mode,
+selected missions and levels, and the highest unlocked Crime War mission and Precinct
+Assault level for the selected map. The separate Stats tab shows difficulties recorded
+for the Crime War mission currently selected on the Mission tab, the number of recorded
+solo wins, and per-mission recorded wins and losses. Per-mission counters start with this update and do not include
+earlier aggregate wins; difficulty for earlier wins is unknown. Only completed solo Crime
+War results are currently tracked; Precinct Assault, multiplayer and kill totals are not yet
+tracked. Records are installation-wide, not per save slot, and are stored separately in
+`game_files/FCopLAPD/progress_stats.json` and included in launcher backups. Original game
+saves are not changed. This is an initial foundation, not yet a redesigned menu or an
+achievements system. Proposed achievements and their tracking requirements are described in
+[`docs/achievements.md`](docs/achievements.md).
+The panel layout and progress model are in
+`src/platform/alternative_menu.rs`. For direct launches, `FCOP_ALT_MENU=1` enables the
+preview and `FCOP_ALT_MENU=0` disables it.
+
+A complete modern game interface and a fully compilation-free game executable are not yet available.
 
 ## Building
 

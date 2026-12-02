@@ -10,7 +10,7 @@ pub const SETTINGS_FILE: &str = "fcop-launcher.cfg";
 /// Backups go here, next to the launcher (not into `game_files`, which setup tidies).
 pub const BACKUP_DIR: &str = "fcop-backups";
 /// The files of the game folder a backup holds: saves, save state, settings and bindings.
-pub const SAVE_FILES: [&str; 7] = ["save.cfg", "autosave.cfg", "savestate.bin", "registry.txt", "controls.txt", "gamepad.txt", "gamepad-secondary.txt"];
+pub const SAVE_FILES: [&str; 8] = ["save.cfg", "autosave.cfg", "savestate.bin", "registry.txt", "controls.txt", "gamepad.txt", "gamepad-secondary.txt", crate::platform::progress_stats::FILE];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
@@ -18,6 +18,7 @@ pub struct Settings {
     pub music_enabled: bool,
     pub music_path: String,
     pub modern_ui: bool,
+    pub alternative_menu: bool,
     pub pad_log: bool,
     /// Last normal launcher position in screen coordinates.
     pub window_position: Option<(i32, i32)>,
@@ -56,6 +57,7 @@ impl Settings {
                 "music_enabled" => r.music_enabled = flag(v).unwrap_or(false),
                 "music_path" => r.music_path = v.to_string(),
                 "modern_ui" => r.modern_ui = flag(v).unwrap_or(false),
+                "alternative_menu" => r.alternative_menu = flag(v).unwrap_or(false),
                 "pad_log" => r.pad_log = flag(v).unwrap_or(false),
                 "window_position" => r.window_position = v.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
                 "msaa" => r.msaa = v.parse().ok().filter(|n| crate::platform::glide::MSAA_CHOICES.contains(n)),
@@ -74,11 +76,12 @@ impl Settings {
         // a value cannot hold a line break
         let line = |s: &str| s.replace(['\r', '\n'], " ");
         let mut out = format!(
-            "iso={}\nmusic_enabled={}\nmusic_path={}\nmodern_ui={}\npad_log={}\n",
+            "iso={}\nmusic_enabled={}\nmusic_path={}\nmodern_ui={}\nalternative_menu={}\npad_log={}\n",
             line(&self.iso),
             self.music_enabled as u8,
             line(&self.music_path),
             self.modern_ui as u8,
+            self.alternative_menu as u8,
             self.pad_log as u8
         );
         let mut opt = |k: &str, v: Option<String>| {
@@ -115,6 +118,7 @@ impl Settings {
     pub fn apply_env(&self, cmd: &mut Command) {
         cmd.env("FCOP_MUSIC", if self.music_enabled { "1" } else { "0" });
         cmd.env("FCOP_MODERN_UI", if self.modern_ui { "1" } else { "0" });
+        cmd.env("FCOP_ALT_MENU", if self.alternative_menu { "1" } else { "0" });
         if self.pad_log {
             cmd.env("FCOP_PAD_LOG", "1");
         }
@@ -456,6 +460,7 @@ mod tests {
             music_enabled: true,
             music_path: "FE.MIS".into(),
             modern_ui: true,
+            alternative_menu: true,
             pad_log: true,
             window_position: Some((-800, 150)),
             msaa: Some(8),
@@ -500,6 +505,19 @@ mod tests {
     fn line_breaks_cannot_split_a_value() {
         let s = Settings { iso: "a\nmodern_ui=1".into(), ..Default::default() };
         assert!(!Settings::parse(&s.to_text()).modern_ui);
+    }
+
+    #[test]
+    fn alternative_menu_is_opt_in_and_passed_to_game() {
+        assert!(!Settings::default().alternative_menu);
+        assert!(!Settings::parse("alternative_menu=invalid\n").alternative_menu);
+        assert!(Settings::parse("alternative_menu=1\n").alternative_menu);
+
+        for (enabled, expected) in [(false, "0"), (true, "1")] {
+            let mut cmd = Command::new("x");
+            Settings { alternative_menu: enabled, ..Default::default() }.apply_env(&mut cmd);
+            assert!(cmd.get_envs().any(|(k, v)| k == "FCOP_ALT_MENU" && v == Some(std::ffi::OsStr::new(expected))));
+        }
     }
 
     #[test]
