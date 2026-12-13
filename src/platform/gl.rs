@@ -248,10 +248,13 @@ impl Gl {
                 has("GL_EXT_color_buffer_float"),
                 has("GL_EXT_float_blend")
             );
-            // the defaults by GPU (`gpu.rs`): MSAA and filtering read again with them
+            // the defaults by GPU (`gpu.rs`): MSAA and filtering read again with them (not for
+            // the error screen without game files: no registry then)
             if cfg!(target_os = "android") {
                 super::gpu::set_renderer(&renderer);
-                super::glide::init();
+                if super::GAME_DIR.get().is_some() {
+                    super::glide::init();
+                }
             }
         }
         let blit = compile(&gl, BLIT_VS, BLIT_FS);
