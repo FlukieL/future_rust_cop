@@ -98,23 +98,18 @@ fn active() -> bool {
 fn buttons(w: u32, h: u32) -> Vec<Button> {
     let (w, h) = (w as f32, h as f32);
     let u = w.min(h);
-    // the three weapons large, close to the right edge above the HUD's weapon picture in the
-    // bottom right corner (as far from the right edge and the bottom, in the window's shorter
-    // side), so the sticks have room
-    let mut v: Vec<Button> = [("Fire", 0, 0.12, 0.38, 0.105), ("Special", 2, 0.30, 0.25, 0.08), ("Heavy", 1, 0.11, 0.64, 0.08)]
-        .into_iter()
-        .map(|(label, bit, dx, dy, r)| Button { x: w - dx * u, y: h - dy * u, r: r * u, label, act: Act::Bit(bit) })
-        .collect();
-    // the others small, in a row along the top right
-    let row = [
-        ("Pause", Act::Start),
-        ("Map", Act::Bit(8)),
-        ("View", Act::Bit(9)),
-        ("Morph", Act::Bit(10)),
-        ("Target", Act::Bit(5)),
-        ("Action", Act::Bit(4)),
-        ("Jump", Act::Bit(3)),
-    ];
+    // Fire large, near the right edge above the HUD's weapon picture in the bottom right
+    // corner; the other buttons of a fight in an arc around it, within the thumb's reach,
+    // from the bottom left up to above it (angles in degrees, counter-clockwise from the right)
+    let (fx, fy) = (w - 0.17 * u, h - 0.33 * u);
+    let mut v = vec![Button { x: fx, y: fy, r: 0.105 * u, label: "Fire", act: Act::Bit(0) }];
+    let arc = [("Heavy", 1, 205.0f32), ("Special", 2, 177.0), ("Jump", 3, 149.0), ("Target", 5, 121.0), ("Action", 4, 93.0)];
+    for (label, bit, deg) in arc {
+        let a = deg.to_radians();
+        v.push(Button { x: fx + 0.30 * u * a.cos(), y: fy - 0.30 * u * a.sin(), r: 0.065 * u, label, act: Act::Bit(bit) });
+    }
+    // the rest small, in a row along the top right
+    let row = [("Pause", Act::Start), ("Map", Act::Bit(8)), ("View", Act::Bit(9)), ("Morph", Act::Bit(10))];
     for (k, (label, act)) in row.into_iter().enumerate() {
         v.push(Button { x: w - (0.075 + 0.135 * k as f32) * u, y: 0.075 * u, r: 0.062 * u, label, act });
     }
