@@ -20,12 +20,13 @@
 //! batch holds one kind only (`glide`'s `batch_z`). The buffer (32-bit float, 1 - NEAR / z) is
 //! a renderbuffer beside the depth attachment, with its samples, cleared with it.
 //!
-//! REG_DWORD `DepthBuffer` (default on, on Android off: it needs the depth attachment, which
-//! phones' drivers have been fussy about), `FCOP_ZBUFFER=0/1`; in the Advanced Graphics dialog.
+//! REG_DWORD `DepthBuffer` (default on; on Android only for GPUs of class Mid and up, `gpu.rs`:
+//! it needs the depth attachment, which phones' drivers have been fussy about),
+//! `FCOP_ZBUFFER=0/1`; in the Advanced Graphics dialog.
 
 use super::light::Setting;
 
-static SETTING: Setting = Setting::with_default("DepthBuffer", "FCOP_ZBUFFER", !cfg!(target_os = "android"));
+static SETTING: Setting = Setting::by_gpu("DepthBuffer", "FCOP_ZBUFFER", super::gpu::Tier::Mid);
 
 /// Solid primitives write their depth this share of it farther (`SLACK` of the module; decals
 /// lie 0.25...0.4% of their depth above the ground: 0.2% left notches in them).

@@ -877,8 +877,10 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   `TouchControls`, `FCOP_TOUCH`; its motors vibrate the phone through `FcopActivity.vibrate`). `src/start.rs` is the start for main.rs and Android. GLES 3.2 (`gl::GLSL`,
   `noperspective` dropped: w is 1). The depth attachment is RGBA8 there (`glide::GDEPTH_PACKED`:
   8 / z in 24 bits, mask in A): with MSAA Adreno broke on any attachment of more than 4 bytes
-  a sample beside the picture (black 3D picture, GPU fault with AO). DepthBuffer defaults
-  to off there. What a driver refuses is left out, logged once (`Glide::refused`): effects
+  a sample beside the picture (black 3D picture, GPU fault with AO). Defaults by GPU there
+  (`platform/gpu.rs`: GL_RENDERER gives Low / Mid / High; `Setting::by_gpu`, `gpu::msaa` /
+  `gpu::filter`; desktops count as High): DepthBuffer from Mid up, MSAA 4/2/0, filtering
+  16/4/1. What a driver refuses is left out, logged once (`Glide::refused`): effects
   whose shaders fail (`gl::optional`: `compile` then logs instead of panicking), the HDR or
   multisampled target, the depth attachment. Taps: `adb shell input tap x y` (screen 1544x720, START
   at 1018,456), screenshots `adb exec-out screencap -p`. A test run: switches into fcop.env

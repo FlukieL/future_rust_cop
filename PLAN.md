@@ -242,7 +242,16 @@ Next:
           phone: walking, firing.
     - [ ] Vibration: the touch pad's motors go to the phone's vibrator (`touchpad::rumble`,
           `FcopActivity.vibrate`, VIBRATE permission). Built, not felt yet.
-    - [ ] Effects by GPU (defaults by what the GPU is).
+    - [x] Effects by GPU (2026-12-13, `platform/gpu.rs`): the GL renderer string gives a class
+          (Adreno 730+ / 8xx, Immortalis, Mali-G710+ High; Adreno 640...725, Mali-G77/G78/G6xx,
+          Xclipse Mid; the rest and unknown Low; unit tested), which sets the defaults only
+          (registry.txt and FCOP_ switches stay above them): High the desktop's (depth buffer,
+          MSAA 4x, anisotropic 16x), Mid depth buffer, MSAA 2x, 4x, Low none, trilinear. The
+          effects stay off by default everywhere. Measured on the Adreno 740 (1544x720, M2C
+          start, V-Sync off, ms a picture): no depth buffer 1.4, depth buffer 2.3, on top of it
+          lights 3.6, tonemap AgX 3.9, perspective 4.8, bloom 5.0, shadow map (Medium) 5.3, AO
+          7.2, screen-space shadows 7.6, heat 2.4, all 12.4 (81 fps); the phone warms up, a
+          few tenths are noise. Mid and Low are guesses (no devices).
     - [x] Frame rate on Adreno (2026-12-07): ~33 fps standing in the first mission even
           with no effects (14 in fights, the user). simpleperf (the app is `profileable`;
           `CARGO_PROFILE_RELEASE_STRIP=false` keeps the symbols) showed the game thread

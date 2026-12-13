@@ -87,6 +87,8 @@ pub struct Setting {
     value: &'static str,
     env: &'static str,
     default: bool,
+    /// on by default from this GPU class up (`gpu.rs`), instead of `default`
+    from: Option<super::gpu::Tier>,
 }
 
 impl Setting {
@@ -95,7 +97,12 @@ impl Setting {
     }
 
     pub const fn with_default(value: &'static str, env: &'static str, default: bool) -> Setting {
-        Setting { on: AtomicU8::new(2), value, env, default }
+        Setting { on: AtomicU8::new(2), value, env, default, from: None }
+    }
+
+    /// On by default for GPUs of class `from` and up (desktops: High).
+    pub const fn by_gpu(value: &'static str, env: &'static str, from: super::gpu::Tier) -> Setting {
+        Setting { on: AtomicU8::new(2), value, env, default: false, from: Some(from) }
     }
 
     pub fn get(&self) -> bool {
@@ -105,7 +112,10 @@ impl Setting {
         }
         let on = match std::env::var(self.env) {
             Ok(v) => v != "0",
-            Err(_) => advapi32::value("", self.value).map_or(self.default, |(_, d)| d.first().is_some_and(|&b| b != 0)),
+            Err(_) => {
+                let default = self.from.map_or(self.default, |t| super::gpu::tier() >= t);
+                advapi32::value("", self.value).map_or(default, |(_, d)| d.first().is_some_and(|&b| b != 0))
+            }
         };
         self.on.store(on as u8, Ordering::Relaxed);
         on

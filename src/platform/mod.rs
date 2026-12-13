@@ -30,6 +30,7 @@ pub mod gamepad;
 pub mod gdi32;
 pub mod gl;
 pub mod glide;
+pub mod gpu;
 pub mod hd;
 pub mod anim;
 pub mod heat;

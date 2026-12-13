@@ -113,26 +113,28 @@ pub fn set_perspective(on: bool) {
     PERSPECTIVE.set(on);
 }
 
-/// The saved choice (default: anisotropic 16x); `FCOP_FILTER=<n>` overrides it.
+/// The saved choice (default: anisotropic 16x, on Android by GPU); `FCOP_FILTER=<n>`
+/// overrides it.
 pub fn filtering() -> u32 {
     if let Some(n) = std::env::var("FCOP_FILTER").ok().and_then(|v| v.parse().ok()) {
         return n;
     }
     let v = super::advapi32::value("", "TextureFilter").and_then(|(_, d)| Some(u32::from_le_bytes(d.get(..4)?.try_into().ok()?)));
-    v.filter(|v| FILTER_CHOICES.contains(v)).unwrap_or(16)
+    v.filter(|v| FILTER_CHOICES.contains(v)).unwrap_or_else(super::gpu::filter)
 }
 
 /// Multisample anti-aliasing: samples per pixel (0 off).
 pub const MSAA_CHOICES: &[u32] = &[0, 2, 4, 8];
 static MSAA: AtomicU32 = AtomicU32::new(4);
 
-/// The saved choice (REG_DWORD `Msaa`, default 4x); `FCOP_MSAA=<n>` overrides it.
+/// The saved choice (REG_DWORD `Msaa`, default 4x, on Android by GPU); `FCOP_MSAA=<n>`
+/// overrides it.
 pub fn msaa() -> u32 {
     if let Some(n) = std::env::var("FCOP_MSAA").ok().and_then(|v| v.parse().ok()) {
         return n;
     }
     let v = super::advapi32::value("", "Msaa").and_then(|(_, d)| Some(u32::from_le_bytes(d.get(..4)?.try_into().ok()?)));
-    v.filter(|v| MSAA_CHOICES.contains(v)).unwrap_or(4)
+    v.filter(|v| MSAA_CHOICES.contains(v)).unwrap_or_else(super::gpu::msaa)
 }
 
 /// Preferences' OK: saved, and used from the next frame on.

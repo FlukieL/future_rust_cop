@@ -240,13 +240,19 @@ impl Gl {
         unsafe {
             let ext = gl.supported_extensions();
             let has = |e: &str| if ext.contains(e) { "yes" } else { "no" };
+            let renderer = gl.get_parameter_string(glow::RENDERER);
             super::log!(
                 "gl: {} ({}), float targets {}, float blending {}",
-                gl.get_parameter_string(glow::RENDERER),
+                renderer,
                 gl.get_parameter_string(glow::VERSION),
                 has("GL_EXT_color_buffer_float"),
                 has("GL_EXT_float_blend")
             );
+            // the defaults by GPU (`gpu.rs`): MSAA and filtering read again with them
+            if cfg!(target_os = "android") {
+                super::gpu::set_renderer(&renderer);
+                super::glide::init();
+            }
         }
         let blit = compile(&gl, BLIT_VS, BLIT_FS);
         let vao = unsafe { gl.create_vertex_array() }.expect("GL vertex array");
