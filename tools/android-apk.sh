@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds the Android app: target/fcop-<version>-android.apk (arm64 phones and x86_64 for the
-# emulator), signed with the Android debug key (~/.android/debug.keystore, made if missing).
+# emulator), signed with the Android debug key (~/.android/debug.keystore, made if missing),
+# or the release key in FCOP_KEYSTORE (see below).
 # Needs: the Android SDK (ANDROID_HOME, with build-tools and a platform), its NDK
 # (ANDROID_NDK_HOME or the newest in $ANDROID_HOME/ndk), cargo-ndk, the Rust targets
 # aarch64-linux-android and x86_64-linux-android, and a JDK (javac, keytool).
@@ -48,11 +49,17 @@ apk="target/fcop-$version-android.apk"
 rm -f "$apk"
 # 16 KB pages: libraries aligned for them
 "$(exe zipalign)" -P 16 -f 4 "$out/unaligned.apk" "$apk"
-key="$HOME/.android/debug.keystore"
-if [ ! -e "$key" ]; then
-    mkdir -p "$HOME/.android"
-    keytool -genkeypair -keystore "$key" -storepass android -keypass android -alias androiddebugkey \
-        -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null
+# the release key when given (FCOP_KEYSTORE, its password in FCOP_KEYSTORE_PASS: releases,
+# so that a new version installs over the last), else the debug key
+if [ -n "$FCOP_KEYSTORE" ]; then
+    "$(exe apksigner)" sign --ks "$FCOP_KEYSTORE" --ks-pass env:FCOP_KEYSTORE_PASS --key-pass env:FCOP_KEYSTORE_PASS "$apk"
+else
+    key="$HOME/.android/debug.keystore"
+    if [ ! -e "$key" ]; then
+        mkdir -p "$HOME/.android"
+        keytool -genkeypair -keystore "$key" -storepass android -keypass android -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null
+    fi
+    "$(exe apksigner)" sign --ks "$key" --ks-pass pass:android --key-pass pass:android "$apk"
 fi
-"$(exe apksigner)" sign --ks "$key" --ks-pass pass:android --key-pass pass:android "$apk"
 echo "$apk"

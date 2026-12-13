@@ -95,7 +95,7 @@ The app keeps its files in `~/Library/Application Support/fcop`: the game and yo
 ### Android
 
 The Android version is an early test. So far it has only been tested on one phone, a Galaxy
-S23 Ultra. The menus and videos work with touch. Missions still need touch controls.
+S23 Ultra. The menus and videos work with touch, and missions have on-screen touch controls.
 
 1. **Install** the APK and start it.
 2. **Add the game.** Put an image of your CD (.iso or .bin) on the phone, for example in
@@ -107,9 +107,14 @@ You can also copy the CD image (or a copy of the CD) over USB into
 
 Gamepads work too.
 
-The Depth Buffer is off by default on Android, as are the other effects. Phones differ a lot
-in what their graphics drivers can do. If an effect does not work on your phone, the game
-turns it off and keeps running.
+The default graphics settings depend on your phone's graphics chip. Fast chips get the Depth
+Buffer, 4x anti-aliasing and full texture filtering. Slower or unknown chips get less. The
+other effects are off by default. Phones differ a lot in what their graphics drivers can do.
+If an effect does not work on your phone, the game turns it off and keeps running.
+
+New versions install over the old one. A test build from before the first release with an
+APK is signed differently: uninstall it first. This removes the game files from the app, so
+add the game again after.
 
 **Please tell us how it runs on your phone.** If something looks wrong or the app closes,
 open an [issue] and attach `fcop.log` from the app's `files` folder. It names your phone's

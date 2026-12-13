@@ -901,7 +901,11 @@ distributions; ALSA and libudev headers from apt) and macos-latest (Apple Silico
 hand: `gh workflow run build.yml`), not at every push (the macOS release file is the app,
 `tools/macos-app.sh`); `.github/workflows/macos-app.yml` builds the app when started by hand
 (`gh workflow run macos-app.yml --ref <branch>`), not at every push, kept as the run's artifact `fcop-macos-app-<sha>`; a tag also makes a GitHub release with `fcop-<tag>-windows-x64.zip` and
-`fcop-<tag>-linux-x64.tar.gz`, `fcop-<tag>-macos-arm64.dmg` (the app beside a link to /Applications: from Downloads it is translocated and macOS never starts it) (the program, on Windows and Linux the launcher, README, LICENSE, `game_files/README.txt`).
+`fcop-<tag>-linux-x64.tar.gz`, `fcop-<tag>-android.apk` (arm64 and x86_64, job `android` on
+ubuntu-22.04 with `tools/android-apk.sh`; signed with the release key from the secrets
+`ANDROID_KEYSTORE` (base64) / `ANDROID_KEYSTORE_PASSWORD`, kept by the user in
+`~/.android/fcop-release.jks` and `fcop-release-password.txt`: without it no update installs
+over an installed version; a tag without the secret fails), `fcop-<tag>-macos-arm64.dmg` (the app beside a link to /Applications: from Downloads it is translocated and macOS never starts it) (the program, on Windows and Linux the launcher, README, LICENSE, `game_files/README.txt`).
 Version in Cargo.toml.
 macOS (Apple Silicon, first built 2026-11-24): windows only on the main thread, so the game runs
 there (main.rs), its 256 MB stack from `build.rs` (`-stack_size`); 16 KB pages (`Memory::map`
