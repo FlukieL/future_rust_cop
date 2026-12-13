@@ -888,8 +888,9 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   stayon usb` (off again after: `false`), the user unlocks it. A GPU fault shows in logcat as
   Adreno-GSL `log_gpu_snapshot`. Profiling: the app is `profileable`, `adb shell simpleperf record --app
   io.github.future_rust_cop.fcop -e cpu-clock --trace-offcpu --call-graph fp`, symbols with a
-  build under `CARGO_PROFILE_RELEASE_STRIP=false`. Glide's batches get new buffer storage each
-  on Android (glBufferSubData into a buffer in use made Adreno wait: 33 -> 121 fps). Leave fcop.env empty after tests.
+  build under `CARGO_PROFILE_RELEASE_STRIP=false`. Glide's batches go into a ring of buffers
+  on Android (`glide::Ring`, one a batch, reused after a fence; glBufferSubData into a buffer
+  in use made Adreno wait, even mapped unsynchronized: 33 -> 121 fps). Leave fcop.env empty after tests.
 
 ## Releases
 

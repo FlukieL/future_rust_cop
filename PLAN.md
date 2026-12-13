@@ -248,8 +248,12 @@ Next:
           `CARGO_PROFILE_RELEASE_STRIP=false` keeps the symbols) showed the game thread
           waiting for the GPU 40% of its time in `Glide::flush`: glBufferSubData into the
           vertex buffer the GPU still drew from. On Android each batch gets new storage
-          (glBufferData): 121 fps unlimited (the display's 120 Hz). Left: allocating that
-          storage is ~14% of the thread (a ring of buffers would save it); fights not measured.
+          (glBufferData): 121 fps unlimited (the display's 120 Hz). Allocating that storage was
+          ~11% of the thread's busy time: since 2026-12-13 a ring of buffers (`glide::Ring`,
+          one a batch, written again once a fence says the GPU finished the picture that drew
+          from it; it grows while none is free): flush 4.7% -> 1.3% of the thread, allocation
+          gone (60 fps, standing at the M2C start). A range mapped with MAP_UNSYNCHRONIZED
+          in one buffer was tried first: Adreno still waited (flush 44%). Fights not measured.
 - [ ] Texture quality (options in Preferences through `dialog/extend.rs`). The source has
       no more colour than Glide gets: mission files hold each 256x256 page as a `Cbmp`
       resource with `PX16` (16-bit PlayStation 1555 pixels), a 256-entry 16-bit palette

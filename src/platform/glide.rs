@@ -176,6 +176,8 @@ struct Glide {
     /// where the next batch goes in `vbo` (bytes): batches are appended, the buffer is only
     /// made anew (orphaned) when full, so the driver does not allocate at every flush
     vbo_at: usize,
+    /// on Android the batches' buffers instead (`Ring`)
+    ring: Ring,
     /// every texture, 256x256 at most, in one array: rgb premultiplied by coverage and the
     /// coverage, with mipmaps (see the module)
     array: glow::Texture,
@@ -533,6 +535,92 @@ const VBO_SIZE: usize = 16 << 20;
 
 use super::effects::Effect;
 
+/// Android: the vertex buffers the batches go into, one a batch in turn. Adreno waited for the
+/// GPU at every write into a buffer it still drew from (glBufferSubData ~40% of the game
+/// thread; a range mapped unsynchronized too), and new storage for each batch cost ~14% of it.
+/// A buffer is written again only when the GPU has finished the picture that last drew from
+/// it (a fence at each grBufferSwap); while none is free the ring grows.
+#[derive(Default)]
+struct Ring {
+    /// buffer, its size, the picture that last drew from it (0: none)
+    bufs: Vec<(glow::Buffer, usize, u64)>,
+    next: usize,
+    /// the picture drawn now (from 1) and the last one the GPU has finished
+    picture: u64,
+    done: u64,
+    fences: std::collections::VecDeque<(u64, glow::Fence)>,
+}
+
+/// Buffers at most in the ring: past it a batch waits for the GPU.
+const RING_MAX: usize = 4096;
+
+impl Ring {
+    /// Write a batch into the next free buffer and bind it, with the vertex layout.
+    fn put(&mut self, gl: &glow::Context, bytes: &[u8]) {
+        unsafe {
+            if self.picture == 0 {
+                self.picture = 1;
+            }
+            self.poll(gl, false);
+            if self.bufs.get(self.next).is_none_or(|b| b.2 > self.done) {
+                if self.bufs.len() < RING_MAX {
+                    let b = gl.create_buffer().expect("GL buffer");
+                    self.bufs.insert(self.next, (b, 0, 0));
+                } else {
+                    while self.bufs[self.next].2 > self.done && self.poll(gl, true) {}
+                }
+            }
+            let b = &mut self.bufs[self.next];
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(b.0));
+            if b.1 < bytes.len() {
+                b.1 = bytes.len().next_power_of_two().max(64 << 10);
+                gl.buffer_data_size(glow::ARRAY_BUFFER, b.1 as i32, glow::STREAM_DRAW);
+            }
+            gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytes);
+            b.2 = self.picture;
+            vertex_layout(gl);
+            self.next = (self.next + 1) % self.bufs.len();
+        }
+    }
+
+    /// A picture's commands are all given (grBufferSwap).
+    fn end_picture(&mut self, gl: &glow::Context) {
+        unsafe {
+            if self.picture == 0 {
+                return;
+            }
+            if let Ok(f) = gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0) {
+                self.fences.push_back((self.picture, f));
+            }
+            self.picture += 1;
+        }
+    }
+
+    /// Take the fences the GPU has passed; `wait`: wait for the oldest (false: none left or
+    /// it timed out).
+    fn poll(&mut self, gl: &glow::Context, wait: bool) -> bool {
+        unsafe {
+            while let Some(&(n, f)) = self.fences.front() {
+                let r = if wait {
+                    gl.client_wait_sync(f, glow::SYNC_FLUSH_COMMANDS_BIT, 1_000_000_000)
+                } else {
+                    gl.client_wait_sync(f, 0, 0)
+                };
+                if r != glow::ALREADY_SIGNALED && r != glow::CONDITION_SATISFIED {
+                    return false;
+                }
+                gl.delete_sync(f);
+                self.fences.pop_front();
+                self.done = n;
+                if wait {
+                    return true;
+                }
+            }
+            false
+        }
+    }
+}
+
 /// The batched vertices' attributes, on the vertex array and buffer bound (`VERTEX` words).
 pub(super) fn vertex_layout(gl: &glow::Context) {
     unsafe {
@@ -839,6 +927,7 @@ impl Glide {
                 vao,
                 vbo,
                 vbo_at: 0,
+                ring: Ring::default(),
                 array,
                 alpha,
                 stale: false,
@@ -1286,20 +1375,19 @@ impl Glide {
                 gl.uniform_1_f32(u.zbias.as_ref(), if zwrite { 0.0 } else { super::zbuffer::TEST_BIAS });
             }
             let (zonly, ztest_u, zbias_u) = (u.zonly.clone(), u.ztest.clone(), u.zbias.clone());
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
             let bytes = std::slice::from_raw_parts(self.batch.as_ptr() as *const u8, self.batch.len() * 4);
             if cfg!(target_os = "android") {
-                // Adreno waited for the GPU at every glBufferSubData into a buffer it still drew
-                // from (~40% of the game thread, 30 ms frames): new storage for each batch
-                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
+                self.ring.put(gl, bytes);
                 self.vbo_at = 0;
-            } else if self.vbo_at + bytes.len() > VBO_SIZE {
-                gl.buffer_data_size(glow::ARRAY_BUFFER, VBO_SIZE.max(bytes.len()) as i32, glow::STREAM_DRAW);
-                self.vbo_at = 0;
-            }
-            // the part written was never drawn from since the buffer was made: no wait (glBufferSubData:
-            // mapping the range made the driver's thread catch up at every batch, ~0.3 ms a picture)
-            if !cfg!(target_os = "android") {
+            } else {
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
+                if self.vbo_at + bytes.len() > VBO_SIZE {
+                    gl.buffer_data_size(glow::ARRAY_BUFFER, VBO_SIZE.max(bytes.len()) as i32, glow::STREAM_DRAW);
+                    self.vbo_at = 0;
+                }
+                // the part written was never drawn from since the buffer was made: no wait
+                // (glBufferSubData: mapping the range made the driver's thread catch up at every
+                // batch, ~0.3 ms a picture)
                 gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, self.vbo_at as i32, bytes);
             }
             let (first, count) = ((self.vbo_at / (4 * VERTEX)) as i32, (self.batch.len() / VERTEX) as i32);
@@ -1862,6 +1950,7 @@ fn buffer_swap(_: &mut Cpu) -> u32 {
         g.flush(gl);
         g.resolve(gl);
         g.clear_gbuffer(gl);
+        g.ring.end_picture(gl);
         (g.color, g.target, super::light::gamma(g.gamma))
     });
     super::ao::clear();
