@@ -53,7 +53,9 @@ pub fn run(args: Vec<String>) -> u32 {
         crate::platform::dinput::start();
     }
     splash::status(if cache_only { "Loading compiled game..." } else { "Compiling the game..." });
+    crate::jit::on_progress(compile_progress);
     let t = Instant::now();
+    splash::progress("Decoding the game's functions...", 0.0);
     let mut code = Code::new(&img);
     let prog = Program::build(&mut code, &ranges);
     let smc = Smc::find(&prog, &mut code);
@@ -92,9 +94,24 @@ pub fn run(args: Vec<String>) -> u32 {
     }
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+    splash::progress("Starting the game...", 1.0);
     let code = crate::platform::run_game(&img, dir);
     drop(compiled);
     code
+}
+
+/// The start window's bar over compiling: decoding the functions takes about the first 15 %,
+/// lifting the next 25 %, compiling on every core most of the rest (as measured on first
+/// starts; linking the cached code is quick).
+fn compile_progress(step: crate::jit::Step, done: usize, total: usize) {
+    use crate::jit::Step;
+    let part = done as f32 / total.max(1) as f32;
+    let (text, fill) = match step {
+        Step::Lift => (format!("Translating the game's code... {done} of {total} functions"), 0.15 + 0.25 * part),
+        Step::Compile => (format!("Compiling the game's code... {done} of {total} functions"), 0.40 + 0.57 * part),
+        Step::Link => ("Linking the compiled code...".to_string(), 0.97),
+    };
+    splash::progress(&text, fill);
 }
 
 /// `fcop export` and `fcop import`: in `game_files/Textures`; `fcop export-sounds`: in
