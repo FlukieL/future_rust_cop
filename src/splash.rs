@@ -7,7 +7,7 @@
 
 #[cfg(windows)]
 mod win {
-    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
     use std::sync::Mutex;
     use std::thread::JoinHandle;
     use windows_sys::Win32::Foundation::*;
@@ -19,6 +19,9 @@ mod win {
     static WINDOW: AtomicIsize = AtomicIsize::new(0);
     static TEXT: AtomicIsize = AtomicIsize::new(0);
     static BUTTON: AtomicIsize = AtomicIsize::new(0);
+    static BAR: AtomicIsize = AtomicIsize::new(0);
+    /// the bar's fill in 1/1000, u32::MAX: no bar
+    static FILL: AtomicU32 = AtomicU32::new(u32::MAX);
     /// we close it (the game starts, or the player read an error): not the player quitting
     static OURS: AtomicBool = AtomicBool::new(false);
     static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
@@ -47,6 +50,21 @@ mod win {
         }
     }
 
+    /// The bar: `fill` 0.0 to 1.0, None hides it.
+    pub fn bar(fill: Option<f32>) {
+        let v = fill.map_or(u32::MAX, |f| (f.clamp(0.0, 1.0) * 1000.0) as u32);
+        if FILL.swap(v, Ordering::AcqRel) == v {
+            return;
+        }
+        let h = BAR.load(Ordering::Acquire) as HWND;
+        if !h.is_null() {
+            unsafe {
+                ShowWindow(h, if fill.is_some() { SW_SHOWNA } else { SW_HIDE });
+                InvalidateRect(h, std::ptr::null(), 0);
+            }
+        }
+    }
+
     pub fn close() {
         OURS.store(true, Ordering::Release);
         let h = WINDOW.load(Ordering::Acquire);
@@ -63,6 +81,7 @@ mod win {
             return false;
         }
         OURS.store(true, Ordering::Release);
+        bar(None);
         status(text);
         unsafe { ShowWindow(BUTTON.load(Ordering::Acquire) as HWND, SW_SHOW) };
         if let Some(t) = THREAD.lock().unwrap().take() {
@@ -88,6 +107,9 @@ mod win {
                 lpszClassName: class.as_ptr(),
                 ..std::mem::zeroed()
             };
+            RegisterClassW(&wc);
+            let bar_class = wide("FcopSplashBar");
+            let wc = WNDCLASSW { lpfnWndProc: Some(bar_proc), lpszClassName: bar_class.as_ptr(), hbrBackground: std::ptr::null_mut(), ..wc };
             RegisterClassW(&wc);
             let (w, h) = (px(560), px(340));
             let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
@@ -136,7 +158,10 @@ mod win {
             };
             // SS_NOPREFIX: an & in a path is not an underline; SS_EDITCONTROL: long paths wrap
             child("STATIC", "Future Cop: L.A.P.D.", WS_VISIBLE | 0x80, 20, 16, 510, 32, 0, big);
-            let text = child("STATIC", "Starting...", WS_VISIBLE | 0x80 | 0x2000, 20, 58, 510, 190, 0, normal);
+            let text = child("STATIC", "Starting...", WS_VISIBLE | 0x80 | 0x2000, 20, 58, 510, 140, 0, normal);
+            let fill = FILL.load(Ordering::Acquire) != u32::MAX;
+            let bar = child("FcopSplashBar", "", if fill { WS_VISIBLE } else { 0 }, 20, 210, 510, 20, 0, normal);
+            BAR.store(bar as isize, Ordering::Release);
             let button = child("BUTTON", "Close", BS_DEFPUSHBUTTON as u32 | WS_TABSTOP, 430, 255, 100, 28, CLOSE_ID, normal);
             TEXT.store(text as isize, Ordering::Release);
             BUTTON.store(button as isize, Ordering::Release);
@@ -150,8 +175,30 @@ mod win {
             }
             WINDOW.store(0, Ordering::Release);
             TEXT.store(0, Ordering::Release);
+            BAR.store(0, Ordering::Release);
             DeleteObject(big as HGDIOBJ);
             DeleteObject(normal as HGDIOBJ);
+        }
+    }
+
+    /// The bar: a frame, filled from the left in the selection colour.
+    unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        unsafe {
+            if msg != WM_PAINT {
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let dc = BeginPaint(hwnd, &mut ps);
+            let mut r: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut r);
+            FillRect(dc, &r, GetSysColorBrush(COLOR_BTNSHADOW));
+            let inner = RECT { left: r.left + 1, top: r.top + 1, right: r.right - 1, bottom: r.bottom - 1 };
+            FillRect(dc, &inner, GetSysColorBrush(COLOR_WINDOW));
+            let fill = FILL.load(Ordering::Acquire).min(1000) as i32;
+            let done = RECT { right: inner.left + (inner.right - inner.left) * fill / 1000, ..inner };
+            FillRect(dc, &done, GetSysColorBrush(COLOR_HIGHLIGHT));
+            EndPaint(hwnd, &ps);
+            0
         }
     }
 
@@ -651,6 +698,21 @@ pub fn status(text: &str) {
     win::status(text);
     #[cfg(all(unix, not(target_os = "android")))]
     unix::status(text);
+}
+
+/// Progress: the text and a bar's fill (0.0 to 1.0), not on stderr (it comes often). Linux,
+/// macOS and Android show the text only.
+pub fn progress(text: &str, fill: f32) {
+    #[cfg(windows)]
+    {
+        win::status(text);
+        win::bar(Some(fill));
+    }
+    #[cfg(target_os = "android")]
+    unix::set_status(text);
+    #[cfg(all(unix, not(target_os = "android")))]
+    unix::status(text);
+    let _ = fill;
 }
 
 /// The game's window is there: close ours.
