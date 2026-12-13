@@ -955,7 +955,7 @@ checksum = "caf1079563223d5d59d83c85886a56e586cfd5c1a26292e971a0fa266531ac5a"
 
 [[package]]
 name = "fcop"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "cpal",
  "cranelift-codegen",
@@ -983,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "fcop-launcher"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "eframe",
  "embed-resource",
