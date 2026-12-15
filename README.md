@@ -391,7 +391,7 @@ options and starts it. Using it is optional: `fcop.exe` alone works as before.
 
 | Tab | What it does |
 | --- | --- |
-| General | the PC disc image, skip the intro videos, modern dialogs (preview) |
+| General | the PC disc image, skip the intro videos, Modern UI (Preview) (suited to controllers and handhelds) |
 | Video | resolution, frame rate limit, fullscreen, V-Sync, frame rate display, anti-aliasing, texture filtering |
 | Audio | volumes, the menu music tracks, the PlayStation menu track (a PS1 disc image or `FE.MIS`) |
 | Gamepad | Vibration and Advanced Rumble per player, the Steam Input filter, diagnostics, reset bindings |
@@ -406,9 +406,10 @@ Building it: `cargo build --release --manifest-path launcher/Cargo.toml` (its ow
 [egui](https://github.com/emilk/egui); the title font is Orbitron, SIL Open Font License,
 `launcher/assets/OFL.txt`).
 
-An experimental alternative menu shell with mission statistics is hidden for now;
-`FCOP_ALT_MENU=1` turns it on for testing (`src/platform/alternative_menu.rs`,
-proposed achievements in [`docs/achievements.md`](docs/achievements.md)).
+**Modern UI (Preview)** enables an experimental alternative menu shell with mission statistics.
+It can also be enabled for testing with `FCOP_ALT_MENU=1`
+(`src/platform/alternative_menu.rs`, proposed achievements in
+[`docs/achievements.md`](docs/achievements.md)).
 
 A complete modern game interface and a fully compilation-free game executable are not yet available.
 

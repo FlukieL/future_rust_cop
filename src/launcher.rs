@@ -114,11 +114,18 @@ impl Settings {
         })
     }
 
+    /// Settings shared by launcher and direct game startup.
+    pub fn game_env(&self) -> [(&'static str, &'static str); 3] {
+        [
+            ("FCOP_MUSIC", if self.music_enabled { "1" } else { "0" }),
+            ("FCOP_MODERN_UI", if self.modern_ui { "1" } else { "0" }),
+            ("FCOP_ALT_MENU", if self.alternative_menu { "1" } else { "0" }),
+        ]
+    }
+
     /// The environment the game is started with.
     pub fn apply_env(&self, cmd: &mut Command) {
-        cmd.env("FCOP_MUSIC", if self.music_enabled { "1" } else { "0" });
-        cmd.env("FCOP_MODERN_UI", if self.modern_ui { "1" } else { "0" });
-        cmd.env("FCOP_ALT_MENU", if self.alternative_menu { "1" } else { "0" });
+        cmd.envs(self.game_env());
         if self.pad_log {
             cmd.env("FCOP_PAD_LOG", "1");
         }

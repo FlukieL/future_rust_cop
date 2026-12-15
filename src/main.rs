@@ -59,6 +59,14 @@ fn output() {
 }
 
 #[cfg(windows)]
+fn launcher_env_missing(
+    settings: &fcop::launcher::Settings,
+    is_set: impl Fn(&str) -> bool,
+) -> Vec<(&'static str, &'static str)> {
+    settings.game_env().into_iter().filter(|(name, _)| !is_set(name)).collect()
+}
+
+#[cfg(windows)]
 fn load_launcher_settings() {
     let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) else { return };
     if !dir.join(fcop::launcher::SETTINGS_FILE).is_file() { return; }
@@ -67,10 +75,32 @@ fn load_launcher_settings() {
         // Launcher settings are applied before any threads start.
         unsafe { std::env::set_var("FCOP_PAD_LOG", "1"); }
     }
-    for (name, enabled) in [("FCOP_MUSIC", settings.music_enabled), ("FCOP_MODERN_UI", settings.modern_ui)] {
-        if std::env::var_os(name).is_none() {
-            // This occurs before threads are started.
-            unsafe { std::env::set_var(name, if enabled { "1" } else { "0" }); }
+    for (name, value) in launcher_env_missing(&settings, |name| std::env::var_os(name).is_some()) {
+        // This occurs before threads are started.
+        unsafe { std::env::set_var(name, value); }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_launch_uses_saved_interface_settings_unless_overridden() {
+        for enabled in [false, true] {
+            let original = fcop::launcher::Settings {
+                modern_ui: enabled,
+                alternative_menu: enabled,
+                ..Default::default()
+            };
+            let settings = fcop::launcher::Settings::parse(&original.to_text());
+            let value = if enabled { "1" } else { "0" };
+            let vars = launcher_env_missing(&settings, |_| false);
+            assert!(vars.contains(&("FCOP_MODERN_UI", value)));
+            assert!(vars.contains(&("FCOP_ALT_MENU", value)));
+            let overridden = launcher_env_missing(&settings, |name| name == "FCOP_ALT_MENU");
+            assert!(!overridden.iter().any(|(name, _)| *name == "FCOP_ALT_MENU"));
+            assert!(overridden.contains(&("FCOP_MODERN_UI", value)));
         }
     }
 }

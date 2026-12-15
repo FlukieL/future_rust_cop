@@ -374,7 +374,8 @@ impl App {
         if let Some(g) = &mut self.game {
             ui.checkbox(&mut g.skip_intro, "Skip the intro videos");
         }
-        ui.checkbox(&mut self.settings.modern_ui, "Modern dialogs (preview)");
+        ui.checkbox(&mut self.settings.alternative_menu, "Modern UI (Preview)")
+            .on_hover_text("Works better with controllers and handhelds.");
     }
 
     fn video_tab(&mut self, ui: &mut egui::Ui) {
