@@ -91,7 +91,7 @@ jobs:
           path: fcop-*.dmg
 
   android:
-    if: inputs.only == '' || inputs.only == 'all' || inputs.only == 'android'
+    if: github.event_name == 'workflow_dispatch' && (inputs.only == 'all' || inputs.only == 'android')
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -137,7 +137,7 @@ jobs:
 
   release:
     if: github.ref_type == 'tag'
-    needs: [windows, linux, macos, android]
+    needs: [windows, linux, macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -149,5 +149,4 @@ jobs:
             fcop-*.zip
             fcop-*.tar.gz
             fcop-*.dmg
-            fcop-*.apk
           generate_release_notes: true
