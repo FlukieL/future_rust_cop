@@ -7,10 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: 'Build only this platform (all: every one)'
+        description: 'Build the selected platforms'
         type: choice
         default: all
-        options: [all, windows, linux, macos, android]
+        options: [all, desktop, windows, linux, macos, android]
 
 permissions:
   contents: write
@@ -20,7 +20,7 @@ env:
 
 jobs:
   windows:
-    if: inputs.only == '' || inputs.only == 'all' || inputs.only == 'windows'
+    if: inputs.only == '' || inputs.only == 'all' || inputs.only == 'desktop' || inputs.only == 'windows'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,7 +46,7 @@ jobs:
           path: fcop-*.zip
 
   linux:
-    if: inputs.only == '' || inputs.only == 'all' || inputs.only == 'linux'
+    if: inputs.only == '' || inputs.only == 'all' || inputs.only == 'desktop' || inputs.only == 'linux'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -73,7 +73,7 @@ jobs:
           path: fcop-*.tar.gz
 
   macos:
-    if: inputs.only == '' || inputs.only == 'all' || inputs.only == 'macos'
+    if: inputs.only == '' || inputs.only == 'all' || inputs.only == 'desktop' || inputs.only == 'macos'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
