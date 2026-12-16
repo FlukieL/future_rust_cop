@@ -29,6 +29,8 @@ pub enum Input {
     /// mouse wheel: lines, positive away from the user
     Wheel(i32),
     Tutorial,
+    MenuSound,
+    StatsMode(bool),
     Close,
     Focus(bool),
     /// scripted only: a dword written to guest memory (address, value)
@@ -940,6 +942,7 @@ impl ApplicationHandler for App {
                         self.menu_consumed[b as usize] = true;
                         if b == 0 {
                             super::alternative_menu::select(tab);
+                            self.push(Input::MenuSound);
                         }
                         return;
                     }
@@ -956,7 +959,10 @@ impl ApplicationHandler for App {
                         if mode == super::alternative_menu::Mode::PrecinctAssault
                             && x >= tx && x < tx + tw && y >= ty && y < ty + th {
                             self.menu_consumed[b as usize] = true;
-                            if b == 0 { self.push(Input::Tutorial); }
+                            if b == 0 {
+                                self.push(Input::MenuSound);
+                                self.push(Input::Tutorial);
+                            }
                             return;
                         }
                     }
@@ -964,7 +970,14 @@ impl ApplicationHandler for App {
                         if let Some(page) = super::alternative_menu::stats_page_at(x, y) {
                             self.menu_consumed[b as usize] = true;
                             if b == 0 {
-                                super::alternative_menu::select_stats_page(page);
+                                self.push(Input::StatsMode(page == super::alternative_menu::StatsPage::CrimeWar));
+                            }
+                            return;
+                        }
+                        if let Some(forward) = super::alternative_menu::stats_nav_at(x, y) {
+                            self.menu_consumed[b as usize] = true;
+                            if b == 0 {
+                                super::menupad::select_adjacent_map(&mut self.input, forward);
                             }
                             return;
                         }

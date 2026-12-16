@@ -192,6 +192,8 @@ fn poll(wait: Duration) {
                 s.queue.push_back(m(WM_MOUSEWHEEL, buttons(&s.keys) | ((n * 120) as u32) << 16, (x as u32 & 0xffff) | (y as u32) << 16));
             }
             Input::Tutorial => s.queue.push_back(m(0xBFC1, 0, 0)),
+            Input::MenuSound => s.queue.push_back(m(0xBFC2, 0, 0)),
+            Input::StatsMode(crime) => s.queue.push_back(m(0xBFC3, crime as u32, 0)),
             Input::Close => s.queue.push_back(m(WM_CLOSE, 0, 0)),
             // The game pauses itself when it is deactivated (WM_ACTIVATEAPP 0), as Windows 98
             // games did; here it keeps running in the background. Keys held when the window
@@ -309,6 +311,39 @@ fn controller_mouse_button(m: &Msg, hooks: &[u32]) -> Option<u32> {
 
 /// What DispatchMessageA does with a message.
 pub fn dispatch(c: &mut Cpu, m: &Msg) -> u32 {
+    if m.msg == 0xBFC3 {
+        if super::alternative_menu::enabled()
+            && super::alternative_menu::section() == super::alternative_menu::Section::Stats
+            && mem().rd8(Us(0x499a9c).at()) != 0
+            && mem().rd32(Us(0x511fb8).at()) == 0
+            && !super::dialog::any_open()
+        {
+            let crime = m.wp != 0;
+            let mode = mem().rd8(Us(0x511e03).at());
+            if mode <= 1 && (mode == 1) != crime {
+                guest_call(c, Us(0x409d50).at(), &[0, 0]);
+            }
+            let actual = mem().rd8(Us(0x511e03).at());
+            if actual <= 1 {
+                super::alternative_menu::select_stats_page(if actual == 1 {
+                    super::alternative_menu::StatsPage::CrimeWar
+                } else {
+                    super::alternative_menu::StatsPage::PrecinctAssault
+                });
+            }
+        }
+        return 0;
+    }
+    if m.msg == 0xBFC2 {
+        if super::alternative_menu::enabled()
+            && mem().rd8(Us(0x499a9c).at()) != 0
+            && mem().rd32(Us(0x511fb8).at()) == 0
+            && !super::dialog::any_open()
+        {
+            guest_call(c, Us(0x409cf0).at(), &[0]);
+        }
+        return 0;
+    }
     if m.msg == 0xBFC1 {
         if super::alternative_menu::enabled()
             && super::alternative_menu::section() == super::alternative_menu::Section::Mission

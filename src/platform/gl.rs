@@ -273,21 +273,19 @@ impl Gl {
         let composed = self.menu_section.and_then(|section| {
             if w != 640 || h != 480 { return None; }
             let progress = self.menu_progress.as_ref();
-            let mut frame = super::alternative_menu::compose(
+            super::alternative_menu::compose_scaled(
                 px, section,
                 progress.is_some_and(|p| p.sky_captain),
                 progress.is_some_and(|p| p.single_player),
-            )?;
-            if let Some(progress) = progress {
-                match section {
-                    super::alternative_menu::Section::Mission => super::alternative_menu::draw_map_selection(&mut frame, progress),
-                    super::alternative_menu::Section::Stats => super::alternative_menu::draw_stats(&mut frame, progress, self.menu_stats_page),
-                    _ => {}
-                }
-            }
-            Some(frame)
+                progress, self.menu_stats_page,
+            )
         });
-        upload(&self.gl, self.frame, composed.as_deref().unwrap_or(px), w, h);
+        if let Some(frame) = &composed {
+            let scale = super::alternative_menu::RENDER_SCALE;
+            upload(&self.gl, self.frame, frame, w * scale, h * scale);
+        } else {
+            upload(&self.gl, self.frame, px, w, h);
+        }
         self.shown = (self.frame, w, h, true, 1.0);
     }
 
@@ -310,7 +308,11 @@ impl Gl {
         let single_player = progress.as_ref().is_some_and(|p| p.single_player);
         let old_single_player = self.menu_progress.as_ref().is_some_and(|p| p.single_player);
         let hint = if active { super::alternative_menu::hint() } else { 0 };
-        let page = super::alternative_menu::stats_page();
+        let page = match progress.as_ref().map(|p| p.mode) {
+            Some(super::alternative_menu::Mode::CrimeWar) => super::alternative_menu::StatsPage::CrimeWar,
+            Some(super::alternative_menu::Mode::PrecinctAssault) => super::alternative_menu::StatsPage::PrecinctAssault,
+            _ => super::alternative_menu::stats_page(),
+        };
         let progress_changed = self.menu_progress.as_ref() != progress.as_ref();
         let content_changed = (section == Some(super::alternative_menu::Section::Mission) && progress_changed)
             || (section == Some(super::alternative_menu::Section::Stats)
@@ -322,17 +324,14 @@ impl Gl {
             if self.shown.0 == self.frame && self.shown.1 == 640 && self.shown.2 == 480 {
                 if let Some(raw) = &self.raw_frame {
                     let composed = section.and_then(|s| {
-                        let mut frame = super::alternative_menu::compose(raw, s, sky_captain, single_player)?;
-                        if let Some(progress) = progress.as_ref() {
-                            match s {
-                                super::alternative_menu::Section::Mission => super::alternative_menu::draw_map_selection(&mut frame, progress),
-                                super::alternative_menu::Section::Stats => super::alternative_menu::draw_stats(&mut frame, progress, page),
-                                _ => {}
-                            }
-                        }
-                        Some(frame)
+                        super::alternative_menu::compose_scaled(raw, s, sky_captain, single_player, progress.as_ref(), page)
                     });
-                    upload(&self.gl, self.frame, composed.as_deref().unwrap_or(raw), 640, 480);
+                    if let Some(frame) = &composed {
+                        let scale = super::alternative_menu::RENDER_SCALE;
+                        upload(&self.gl, self.frame, frame, 640 * scale, 480 * scale);
+                    } else {
+                        upload(&self.gl, self.frame, raw, 640, 480);
+                    }
                 }
             }
             changed = true;
@@ -340,8 +339,9 @@ impl Gl {
         if let Some(progress) = progress {
             if section_changed || self.menu_progress.as_ref() != Some(&progress) {
                 let t = *self.menu_shell.get_or_insert_with(|| texture(&self.gl, true));
-                let pixels = super::alternative_menu::background(&progress);
-                upload(&self.gl, t, &pixels, super::alternative_menu::WIDTH, super::alternative_menu::HEIGHT);
+                let pixels = super::alternative_menu::background_scaled(&progress);
+                let scale = super::alternative_menu::RENDER_SCALE;
+                upload(&self.gl, t, &pixels, super::alternative_menu::WIDTH * scale, super::alternative_menu::HEIGHT * scale);
                 self.menu_progress = Some(progress);
                 changed = true;
             }

@@ -5,6 +5,8 @@
 //! Coordinates below describe a 16:9 canvas; the central 4:3 game frame covers its middle.
 
 use super::dialog::font::{FIRST, GLYPHS};
+#[path = "alternative_menu_theme.rs"]
+mod theme;
 use crate::ver::Us;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -55,6 +57,17 @@ pub fn stats_page() -> StatsPage {
 
 pub fn select_stats_page(page: StatsPage) {
     STATS_PAGE.store((page == StatsPage::PrecinctAssault) as u8, Ordering::Relaxed);
+}
+
+pub const STATS_CRIME: (i32, i32, i32, i32) = (72, 58, 168, 26);
+pub const STATS_PRECINCT: (i32, i32, i32, i32) = (240, 58, 192, 26);
+pub const STATS_PREV: (i32, i32, i32, i32) = (400, 155, 70, 24);
+pub const STATS_NEXT: (i32, i32, i32, i32) = (488, 155, 70, 24);
+
+pub fn stats_nav_at(x: i32, y: i32) -> Option<bool> {
+    if in_rect(STATS_PREV, x, y) { Some(false) }
+    else if in_rect(STATS_NEXT, x, y) { Some(true) }
+    else { None }
 }
 
 /// Subtab bounds in the original 640x480 frame.
@@ -112,9 +125,10 @@ pub fn tab_at(x: i32, y: i32) -> Option<Section> {
 }
 
 const DIFFICULTY_SOURCE: (i32, i32, i32, i32) = (2, 451, 98, 26);
+const DIFFICULTY_MASK: (i32, i32, i32, i32) = (0, 448, 100, 32);
 const DIFFICULTY_DEST: (i32, i32, i32, i32) = (56, 278, 98, 26);
 const DIFFICULTY_2_SOURCE: (i32, i32, i32, i32) = (328, 451, 98, 26);
-const DIFFICULTY_2_MASK: (i32, i32, i32, i32) = (322, 451, 98, 26);
+const DIFFICULTY_2_MASK: (i32, i32, i32, i32) = (320, 448, 106, 32);
 const DIFFICULTY_2_DEST: (i32, i32, i32, i32) = (56, 350, 98, 26);
 
 /// Stable controller identities for the virtual buttons.
@@ -125,7 +139,7 @@ pub const TUTORIAL: (i32, i32, i32, i32) = (30, 410, 194, 24);
 /// The controller keeps stable button identities; their display positions depend on the mode.
 pub fn map_button_display(mode: Mode, forward: bool) -> (i32, i32, i32, i32) {
     if mode == Mode::PrecinctAssault {
-        if forward { (370, 295, 64, 24) } else { (280, 295, 64, 24) }
+        if forward { (350, 295, 64, 24) } else { (260, 295, 64, 24) }
     } else if forward {
         (502, 335, 76, 24)
     } else {
@@ -158,7 +172,7 @@ pub fn visible(section: Section, sky_captain: bool, x: i32, y: i32) -> bool {
     match section {
         Section::Classic => true,
         Section::Stats => false,
-        Section::Loadout => y >= 326 && !in_rect(DIFFICULTY_SOURCE, x, y)
+        Section::Loadout => y >= 326 && !in_rect(DIFFICULTY_MASK, x, y)
             && (sky_captain || !in_rect(DIFFICULTY_2_MASK, x, y))
             && (!sky_captain || x < 320),
         Section::Mission => in_rect(DIFFICULTY_SOURCE, x, y)
@@ -251,6 +265,27 @@ pub fn display_rect(section: Section, sky_captain: bool, single_player: bool, re
     Some((x0, y0, x1 - x0, y1 - y0))
 }
 
+/// Scale of the themed texture; logical input coordinates remain unchanged.
+pub const RENDER_SCALE: u32 = theme::RENDER_SCALE as u32;
+
+/// Compose the game frame and its themed controls at display resolution.
+pub fn compose_scaled(source: &[u32], section: Section, sky_captain: bool, single_player: bool, progress: Option<&Progress>, page: StatsPage) -> Option<Vec<u32>> {
+    if source.len() != 640 * 480 {
+        return None;
+    }
+    Some(theme::render_scaled(640, 480, || {
+        let mut frame = compose(source, section, sky_captain, single_player).unwrap();
+        if let Some(progress) = progress {
+            match section {
+                Section::Mission => draw_map_selection(&mut frame, progress),
+                Section::Stats => draw_stats(&mut frame, progress, page),
+                _ => {}
+            }
+        }
+        frame
+    }))
+}
+
 /// Compose the game's live 640x480 picture into the selected section.
 pub fn compose(source: &[u32], section: Section, sky_captain: bool, single_player: bool) -> Option<Vec<u32>> {
     compose_with_hint(source, section, sky_captain, single_player, hint())
@@ -276,23 +311,13 @@ fn compose_with_hint(source: &[u32], section: Section, sky_captain: bool, single
             }
         }
         for (y, value, colour) in [
-            (174usize, "MISSION", 0x009bdfff),
+            (174, "MISSION", 0x009bdfff),
             (200, "CHOOSE A MAP AND MODE", 0x00b4cfe2),
             (220, "VIEW THE BRIEFING", 0x00b4cfe2),
             (258, if single_player { "DIFFICULTY" } else { "PLAYER 1 DIFFICULTY" }, 0x009bdfff),
             (330, if single_player || sky_captain { "" } else { "PLAYER 2 DIFFICULTY" }, 0x009bdfff),
         ] {
-            for (i, byte) in value.bytes().enumerate() {
-                if let Some(glyph) = byte.checked_sub(FIRST).and_then(|n| GLYPHS.get(n as usize)) {
-                    for (dy, row) in glyph.iter().enumerate() {
-                        for dx in 0..8usize {
-                            if row & (1 << dx) != 0 {
-                                pixels[(y + dy) * 640 + 30 + i * 8 + dx] = colour;
-                            }
-                        }
-                    }
-                }
-            }
+            theme::text(&mut pixels, 640, 480, (30, y, 200, 14), value, colour, 12, false);
         }
     }
     for y in 26..480 {
@@ -305,23 +330,7 @@ fn compose_with_hint(source: &[u32], section: Section, sky_captain: bool, single
     for (index, item) in Section::ALL.iter().enumerate() {
         let left = index * 640 / Section::ALL.len();
         let right = (index + 1) * 640 / Section::ALL.len();
-        let colour = if *item == section { 0x0015466b } else { 0x000b1b31 };
-        for y in 0..26 {
-            for x in left..right - 1 {
-                pixels[y * 640 + x] = if y == 25 { 0x000b9bd0 } else { colour };
-            }
-        }
-        for (i, byte) in item.label().bytes().enumerate() {
-            if let Some(glyph) = byte.checked_sub(FIRST).and_then(|n| GLYPHS.get(n as usize)) {
-                for (dy, row) in glyph.iter().enumerate() {
-                    for dx in 0..8 {
-                        if row & (1 << dx) != 0 {
-                            pixels[(9 + dy) * 640 + left + 8 + i * 8 + dx] = 0x00b4e8ff;
-                        }
-                    }
-                }
-            }
-        }
+        theme::pill(&mut pixels, 640, 480, (left as i32 + 2, 2, (right - left) as i32 - 4, 22), item.label(), *item == section);
     }
     if let Some(playstation) = match hint_style { 1 => Some(false), 2 => Some(true), _ => None } {
         for (ox, label) in [
@@ -370,27 +379,8 @@ pub fn draw_map_selection(pixels: &mut [u32], progress: &Progress) {
     if progress.mode == Mode::PrecinctAssault {
         buttons.push((TUTORIAL, "TUTORIAL"));
     }
-    for ((x, y, w, h), label) in buttons {
-        for yy in y..y + h {
-            for xx in x..x + w {
-                pixels[(yy * 640 + xx) as usize] = if yy == y || yy == y + h - 1 || xx == x || xx == x + w - 1 {
-                    0x000b9bd0
-                } else {
-                    0x000b1b31
-                };
-            }
-        }
-        for (i, byte) in label.bytes().enumerate() {
-            if let Some(glyph) = byte.checked_sub(FIRST).and_then(|n| GLYPHS.get(n as usize)) {
-                for (dy, row) in glyph.iter().enumerate() {
-                    for dx in 0..8usize {
-                        if row & (1 << dx) != 0 {
-                            pixels[(y as usize + 8 + dy) * 640 + x as usize + 8 + i * 8 + dx] = 0x00b4e8ff;
-                        }
-                    }
-                }
-            }
-        }
+    for (rect, label) in buttons {
+        theme::pill(pixels, 640, 480, rect, label, false);
     }
     let selected = match progress.mode {
         Mode::CrimeWar => progress.crime_selected,
@@ -408,18 +398,7 @@ pub fn draw_map_selection(pixels: &mut [u32], progress: &Progress) {
             pixels[y * 640 + x] = 0x000b1b31;
         }
     }
-    let x = (left + right) / 2 - label.len() * 4;
-    for (i, byte) in label.bytes().enumerate() {
-        if let Some(glyph) = byte.checked_sub(FIRST).and_then(|n| GLYPHS.get(n as usize)) {
-            for (dy, row) in glyph.iter().enumerate() {
-                for dx in 0..8 {
-                    if row & (1 << dx) != 0 {
-                        pixels[(top + 8 + dy) * 640 + x + i * 8 + dx] = 0x00b4e8ff;
-                    }
-                }
-            }
-        }
-    }
+    theme::text(pixels, 640, 480, (left as i32, top as i32, (right - left) as i32, 24), &label, 0x00e8f1ff, 13, true);
 }
 
 /// Draw the read-only recorded statistics into the central 640x480 frame.
@@ -428,23 +407,7 @@ pub fn draw_stats(pixels: &mut [u32], progress: &Progress, page: StatsPage) {
         return;
     }
     fn text(pixels: &mut [u32], x: usize, y: usize, value: &str, colour: u32, scale: usize) {
-        for (i, byte) in value.bytes().enumerate() {
-            let Some(glyph) = byte.checked_sub(FIRST).and_then(|n| GLYPHS.get(n as usize)) else { continue };
-            for (dy, row) in glyph.iter().enumerate() {
-                for dx in 0..8usize {
-                    if row & (1 << dx) == 0 { continue; }
-                    for py in 0..scale {
-                        for px in 0..scale {
-                            let xx = x + (i * 8 + dx) * scale + px;
-                            let yy = y + dy * scale + py;
-                            if xx < 640 && yy < 480 {
-                                pixels[yy * 640 + xx] = colour;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        theme::text(pixels, 640, 480, (x as i32, y as i32, 568 - x as i32, (scale * 11) as i32), value, colour, (scale * 10) as u16, false);
     }
     for y in 54..420 {
         for x in 48..592 {
@@ -455,18 +418,15 @@ pub fn draw_stats(pixels: &mut [u32], progress: &Progress, page: StatsPage) {
             };
         }
     }
+    theme::pill(pixels, 640, 480, STATS_PREV, "< PREV", false);
+    theme::pill(pixels, 640, 480, STATS_NEXT, "NEXT >", false);
     let heading = 0x00b4e8ff;
     let detail = 0x00d7eaff;
     for (left, right, label, selected) in [
         (72, 240, "CRIME WAR", page == StatsPage::CrimeWar),
         (240, 432, "PRECINCT ASSAULT", page == StatsPage::PrecinctAssault),
     ] {
-        for y in 58..84 {
-            for x in left..right - 1 {
-                pixels[y * 640 + x] = if selected { 0x0015466b } else { 0x000b1b31 };
-            }
-        }
-        text(pixels, left + 8, 67, label, heading, 1);
+        theme::pill(pixels, 640, 480, (left as i32 + 2, 60, (right - left) as i32 - 4, 22), label, selected);
     }
     if page == StatsPage::PrecinctAssault {
         text(pixels, 72, 105, "PRECINCT ASSAULT", heading, 2);
@@ -487,7 +447,7 @@ pub fn draw_stats(pixels: &mut [u32], progress: &Progress, page: StatsPage) {
         let difficulties = if names.is_empty() { "UNKNOWN".to_string() } else { names.join(", ") };
         text(pixels, 72, 310, "WIN DIFFICULTIES:", heading, 1);
         text(pixels, 72, 330, &difficulties, detail, 1);
-        text(pixels, 72, 379, "PAD LEFT / RIGHT: CHANGE STATS TAB", heading, 1);
+        text(pixels, 72, 379, "SELECT A MODE TAB OR USE PREV / NEXT", heading, 1);
         return;
     }
     text(pixels, 72, 105, "CRIME WAR STATISTICS", heading, 2);
@@ -503,7 +463,7 @@ pub fn draw_stats(pixels: &mut [u32], progress: &Progress, page: StatsPage) {
     let difficulties = if names.is_empty() { "UNKNOWN".to_string() } else { names.join(", ") };
     text(pixels, 72, 310, &difficulties, detail, 2);
     text(pixels, 72, 355, &format!("TOTAL RECORDED WINS: {}", progress.recorded_wins), detail, 1);
-    text(pixels, 72, 379, "PAD LEFT / RIGHT: CHANGE STATS TAB", heading, 1);
+    text(pixels, 72, 379, "SELECT A MODE TAB OR USE PREV / NEXT", heading, 1);
 }
 
 /// Whether the launcher enabled this preview (classic remains the default).
@@ -627,16 +587,8 @@ impl Canvas {
     }
 
     fn text(&mut self, x: u32, y: u32, text: &str, colour: u32) {
-        for (i, byte) in text.bytes().enumerate() {
-            let Some(glyph) = byte.checked_sub(FIRST).and_then(|n| GLYPHS.get(n as usize)) else { continue };
-            for (dy, row) in glyph.iter().enumerate() {
-                for dx in 0..8 {
-                    if row & (1 << dx) != 0 {
-                        self.rect(x + i as u32 * 8 + dx, y + dy as u32, 1, 1, colour);
-                    }
-                }
-            }
-        }
+        let clip_width = if x < 112 { 112 - x } else { WIDTH.saturating_sub(x + 8) };
+        theme::text(&mut self.pixels, WIDTH as usize, HEIGHT as usize, (x as i32, y as i32, clip_width as i32, 12), text, colour, 10, false);
     }
 
     fn panel(&mut self, x: u32, y: u32, w: u32, h: u32, title: &str, detail: &str) {
@@ -646,6 +598,11 @@ impl Canvas {
         self.text(x + 10, y + 12, title, 0x009bdfff);
         self.text(x + 10, y + 32, detail, 0x00537c9e);
     }
+}
+
+/// Background artwork rendered at the same scale as the themed controls.
+pub fn background_scaled(progress: &Progress) -> Vec<u32> {
+    theme::render_scaled(WIDTH as usize, HEIGHT as usize, || background(progress))
 }
 
 /// Background artwork and live progress panels; the game frame is drawn on top.
@@ -769,6 +726,20 @@ mod tests {
     }
 
     #[test]
+    fn precinct_map_buttons_keep_their_width_and_clear_start() {
+        let prev = map_button_display(Mode::PrecinctAssault, false);
+        let next = map_button_display(Mode::PrecinctAssault, true);
+        assert_eq!(prev, (260, 295, 64, 24));
+        assert_eq!(next, (350, 295, 64, 24));
+        assert!(next.0 + next.2 <= 420);
+        for (rect, forward) in [(prev, false), (next, true)] {
+            assert_eq!(map_button_at_mode(Mode::PrecinctAssault, rect.0, rect.1), Some(forward));
+            assert_eq!(map_button_at_mode(Mode::PrecinctAssault, rect.0 + rect.2 - 1, rect.1 + rect.3 - 1), Some(forward));
+        }
+        assert_eq!(map_button_at_mode(Mode::PrecinctAssault, 420, 300), None);
+    }
+
+    #[test]
     fn map_navigation_hit_areas_do_not_overlap_difficulty() {
         for (rect, forward) in [(MAP_PREV, false), (MAP_NEXT, true)] {
             assert_eq!(map_button_at(rect.0, rect.1), Some(forward));
@@ -803,6 +774,25 @@ mod tests {
                 let y = shown.1 + shown.3 / 2;
                 assert_eq!(source_point(Section::Mission, sky, true, x, y), Some((rect.0 + rect.2 / 2, rect.1 + rect.3 / 2)));
                 assert!(display_rect(Section::Loadout, sky, true, rect).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn loadout_masks_cover_both_selectors_symmetrically() {
+        for y in 448..480 {
+            for x in 0..100 {
+                assert!(!visible(Section::Loadout, false, x, y));
+                assert!(!visible(Section::Loadout, false, x + 320, y));
+            }
+            // the masks stop at the selectors' right edges (x = 100 and x = 426)
+            assert!(visible(Section::Loadout, false, 100, y));
+            assert!(visible(Section::Loadout, false, 426, y));
+        }
+        for y in DIFFICULTY_2_SOURCE.1..DIFFICULTY_2_SOURCE.1 + DIFFICULTY_2_SOURCE.3 {
+            for x in DIFFICULTY_2_SOURCE.0..DIFFICULTY_2_SOURCE.0 + DIFFICULTY_2_SOURCE.2 {
+                assert!(!visible(Section::Loadout, false, x, y));
+                assert!(visible(Section::Mission, true, x, y));
             }
         }
     }
@@ -899,6 +889,23 @@ mod tests {
         assert_eq!(stats_page_at(240, 83), Some(StatsPage::PrecinctAssault));
         assert_eq!(stats_page_at(432, 83), None);
         assert_eq!(stats_page_at(240, 84), None);
+    }
+
+    #[test]
+    fn stats_controls_share_geometry_for_drawing_and_input() {
+        for (rect, forward) in [(STATS_PREV, false), (STATS_NEXT, true)] {
+            assert_eq!(stats_nav_at(rect.0, rect.1), Some(forward));
+            assert_eq!(stats_nav_at(rect.0 + rect.2 - 1, rect.1 + rect.3 - 1), Some(forward));
+            assert!(rect.0 + rect.2 <= 592 && rect.1 + rect.3 <= 419);
+        }
+        assert_eq!(stats_nav_at(STATS_PREV.0 + STATS_PREV.2, STATS_PREV.1), None);
+        assert_eq!(stats_page_at(STATS_CRIME.0, STATS_CRIME.1), Some(StatsPage::CrimeWar));
+        assert_eq!(stats_page_at(STATS_PRECINCT.0, STATS_PRECINCT.1), Some(StatsPage::PrecinctAssault));
+        let source = vec![0; 640 * 480];
+        let progress = Progress::decode(&[0; 19]).unwrap();
+        let mut with_nav = compose_with_hint(&source, Section::Stats, false, false, 0).unwrap();
+        draw_stats(&mut with_nav, &progress, StatsPage::CrimeWar);
+        assert_ne!(with_nav[(STATS_PREV.1 + 12) as usize * 640 + STATS_PREV.0 as usize + 2], 0x000a192f);
     }
 
     #[test]

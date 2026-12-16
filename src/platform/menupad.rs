@@ -354,15 +354,10 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
     if sectioned && !s.clicked {
         if pressed & (1 << 6) != 0 {
             super::alternative_menu::cycle(false);
+            input.push_back(Input::MenuSound);
         } else if pressed & (1 << 7) != 0 {
             super::alternative_menu::cycle(true);
-        }
-    }
-    if sectioned && super::alternative_menu::section() == super::alternative_menu::Section::Stats && !s.clicked {
-        match d {
-            Some((-1, 0)) => super::alternative_menu::select_stats_page(super::alternative_menu::StatsPage::CrimeWar),
-            Some((1, 0)) => super::alternative_menu::select_stats_page(super::alternative_menu::StatsPage::PrecinctAssault),
-            _ => {}
+            input.push_back(Input::MenuSound);
         }
     }
     let mut items = if video || m.rd8(MENU_UP.at()) == 0 {
@@ -381,6 +376,13 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
             if progress.as_ref().is_some_and(|p| p.mode == super::alternative_menu::Mode::PrecinctAssault) {
                 items.push(super::alternative_menu::TUTORIAL);
             }
+        } else if section == super::alternative_menu::Section::Stats {
+            items.extend([
+                super::alternative_menu::STATS_CRIME,
+                super::alternative_menu::STATS_PRECINCT,
+                super::alternative_menu::STATS_PREV,
+                super::alternative_menu::STATS_NEXT,
+            ]);
         }
     }
     let display = |r: Rect| {
@@ -392,6 +394,9 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
                 return super::alternative_menu::map_button_display(mode, r == super::alternative_menu::MAP_NEXT);
             }
             if section == super::alternative_menu::Section::Mission && r == super::alternative_menu::TUTORIAL {
+                return r;
+            }
+            if section == super::alternative_menu::Section::Stats {
                 return r;
             }
             let progress = super::alternative_menu::progress();
@@ -413,13 +418,20 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
             let cur = s.focus.and_then(|f| items.iter().position(|&r| r == f));
             let came = s.came.and_then(|(r, way)| Some((items.iter().position(|&q| q == r)?, way)));
             if let Some(r) = nearest(&shown, cur, came, from, d).map(|k| items[k]) {
+                if sectioned && s.focus != Some(r)
+                    && ((super::alternative_menu::section() == super::alternative_menu::Section::Mission
+                        && (r == super::alternative_menu::MAP_PREV || r == super::alternative_menu::MAP_NEXT || r == super::alternative_menu::TUTORIAL))
+                        || super::alternative_menu::section() == super::alternative_menu::Section::Stats) {
+                    input.push_back(Input::MenuSound);
+                }
                 s.came = s.focus.map(|f| (f, d));
                 let (x, y) = centre(&r);
                 if trace() {
                     log!("menu pad: {d:?} from {from:?} to {x},{y} ({} items)", items.len());
                 }
-                if !sectioned || super::alternative_menu::section() != super::alternative_menu::Section::Mission
-                    || (r != super::alternative_menu::MAP_PREV && r != super::alternative_menu::MAP_NEXT && r != super::alternative_menu::TUTORIAL) {
+                if !sectioned || (super::alternative_menu::section() != super::alternative_menu::Section::Stats
+                    && (super::alternative_menu::section() != super::alternative_menu::Section::Mission
+                        || (r != super::alternative_menu::MAP_PREV && r != super::alternative_menu::MAP_NEXT && r != super::alternative_menu::TUTORIAL))) {
                     input.push_back(Input::Move(x, y));
                 }
                 s.focus = Some(r);
@@ -437,8 +449,17 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
                     s.focus = Some(r);
                 }
             }
-            if sectioned && super::alternative_menu::section() == super::alternative_menu::Section::Mission
+            if sectioned && super::alternative_menu::section() == super::alternative_menu::Section::Stats {
+                match s.focus {
+                    Some(r) if r == super::alternative_menu::STATS_CRIME => input.push_back(Input::StatsMode(true)),
+                    Some(r) if r == super::alternative_menu::STATS_PRECINCT => input.push_back(Input::StatsMode(false)),
+                    Some(r) if r == super::alternative_menu::STATS_PREV => select_adjacent_map(input, false),
+                    Some(r) if r == super::alternative_menu::STATS_NEXT => select_adjacent_map(input, true),
+                    _ => {}
+                }
+            } else if sectioned && super::alternative_menu::section() == super::alternative_menu::Section::Mission
                 && s.focus == Some(super::alternative_menu::TUTORIAL) {
+                input.push_back(Input::MenuSound);
                 input.push_back(Input::Tutorial);
             } else if sectioned && super::alternative_menu::section() == super::alternative_menu::Section::Mission
                 && s.focus.is_some_and(|r| r == super::alternative_menu::MAP_PREV || r == super::alternative_menu::MAP_NEXT) {
@@ -457,7 +478,9 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
         let sky_captain = progress.as_ref().is_some_and(|p| p.sky_captain);
         let single_player = progress.as_ref().is_some_and(|p| p.single_player);
         s.focus.and_then(|r| {
-            if super::alternative_menu::section() == super::alternative_menu::Section::Mission
+            if super::alternative_menu::section() == super::alternative_menu::Section::Stats {
+                Some(r)
+            } else if super::alternative_menu::section() == super::alternative_menu::Section::Mission
                 && (r == super::alternative_menu::MAP_PREV || r == super::alternative_menu::MAP_NEXT) {
                 Some(super::alternative_menu::map_button_display(
                     progress.as_ref().map_or(super::alternative_menu::Mode::Unknown, |p| p.mode),

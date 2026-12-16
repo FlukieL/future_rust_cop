@@ -7,6 +7,7 @@ license = "MIT"
 default-run = "fcop"
 
 [dependencies]
+ab_glyph = "0.2"
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "intel", "instr_info"] }
 cranelift-codegen = "0.137"
 cranelift-frontend = "0.137"
