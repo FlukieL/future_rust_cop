@@ -111,6 +111,44 @@ pub fn tab_at(x: i32, y: i32) -> Option<Section> {
     })
 }
 
+const DIFFICULTY_SOURCE: (i32, i32, i32, i32) = (2, 451, 98, 26);
+const DIFFICULTY_DEST: (i32, i32, i32, i32) = (56, 278, 98, 26);
+const DIFFICULTY_2_SOURCE: (i32, i32, i32, i32) = (328, 451, 98, 26);
+const DIFFICULTY_2_MASK: (i32, i32, i32, i32) = (322, 451, 98, 26);
+const DIFFICULTY_2_DEST: (i32, i32, i32, i32) = (56, 350, 98, 26);
+
+/// Stable controller identities for the virtual buttons.
+pub const MAP_PREV: (i32, i32, i32, i32) = (30, 410, 76, 24);
+pub const MAP_NEXT: (i32, i32, i32, i32) = (148, 410, 76, 24);
+pub const TUTORIAL: (i32, i32, i32, i32) = (30, 410, 194, 24);
+
+/// The controller keeps stable button identities; their display positions depend on the mode.
+pub fn map_button_display(mode: Mode, forward: bool) -> (i32, i32, i32, i32) {
+    if mode == Mode::PrecinctAssault {
+        if forward { (370, 295, 64, 24) } else { (280, 295, 64, 24) }
+    } else if forward {
+        (502, 335, 76, 24)
+    } else {
+        (354, 335, 76, 24)
+    }
+}
+
+pub fn map_button_at_mode(mode: Mode, x: i32, y: i32) -> Option<bool> {
+    if in_rect(map_button_display(mode, false), x, y) { Some(false) }
+    else if in_rect(map_button_display(mode, true), x, y) { Some(true) }
+    else { None }
+}
+
+pub fn map_button_at(x: i32, y: i32) -> Option<bool> {
+    if in_rect(MAP_PREV, x, y) { Some(false) }
+    else if in_rect(MAP_NEXT, x, y) { Some(true) }
+    else { None }
+}
+
+fn in_rect(rect: (i32, i32, i32, i32), x: i32, y: i32) -> bool {
+    x >= rect.0 && y >= rect.1 && x < rect.0 + rect.2 && y < rect.1 + rect.3
+}
+
 /// Whether a point in the original menu belongs to the selected view.
 /// The original menu remains authoritative for the actual hit test and actions.
 pub fn visible(section: Section, sky_captain: bool, x: i32, y: i32) -> bool {
@@ -120,8 +158,12 @@ pub fn visible(section: Section, sky_captain: bool, x: i32, y: i32) -> bool {
     match section {
         Section::Classic => true,
         Section::Stats => false,
-        Section::Loadout => y >= 326 && (!sky_captain || x < 320),
-        Section::Mission => (y < 326 && (x >= 260 || y < 145)) || (sky_captain && y >= 326 && x >= 320),
+        Section::Loadout => y >= 326 && !in_rect(DIFFICULTY_SOURCE, x, y)
+            && (sky_captain || !in_rect(DIFFICULTY_2_MASK, x, y))
+            && (!sky_captain || x < 320),
+        Section::Mission => in_rect(DIFFICULTY_SOURCE, x, y)
+            || (y < 326 && (x >= 260 || y < 145))
+            || (sky_captain && y >= 326 && x >= 320),
         Section::Multiplayer => y < 326 && (x >= 260 || (145..220).contains(&y)),
         Section::Settings => y < 326 && x < 260 && y >= 220,
     }
@@ -159,6 +201,18 @@ fn panel(section: Section, _sky_captain: bool, single_player: bool) -> Option<Pa
 
 /// Map a displayed position back to the original game coordinates.
 pub fn source_point(section: Section, sky_captain: bool, single_player: bool, x: i32, y: i32) -> Option<(i32, i32)> {
+    if section == Section::Mission && !single_player && !sky_captain && in_rect(DIFFICULTY_2_DEST, x, y) {
+        return Some((DIFFICULTY_2_SOURCE.0 + x - DIFFICULTY_2_DEST.0, DIFFICULTY_2_SOURCE.1 + y - DIFFICULTY_2_DEST.1));
+    }
+    if section == Section::Mission && !single_player && !sky_captain && in_rect(DIFFICULTY_2_SOURCE, x, y) {
+        return None;
+    }
+    if section == Section::Mission && in_rect(DIFFICULTY_DEST, x, y) {
+        return Some((DIFFICULTY_SOURCE.0 + x - DIFFICULTY_DEST.0, DIFFICULTY_SOURCE.1 + y - DIFFICULTY_DEST.1));
+    }
+    if section == Section::Mission && in_rect(DIFFICULTY_SOURCE, x, y) {
+        return None;
+    }
     if let Some(p) = panel(section, sky_captain, single_player) {
         let (dx, dy, dw, dh) = p.dst;
         if x < dx || y < dy || x >= dx + dw || y >= dy + dh {
@@ -173,8 +227,15 @@ pub fn source_point(section: Section, sky_captain: bool, single_player: bool, x:
 
 /// Map an original game item to its displayed rectangle.
 pub fn display_rect(section: Section, sky_captain: bool, single_player: bool, rect: (i32, i32, i32, i32)) -> Option<(i32, i32, i32, i32)> {
+    if section == Section::Mission && !single_player && !sky_captain
+        && in_rect(DIFFICULTY_2_SOURCE, rect.0 + rect.2 / 2, rect.1 + rect.3 / 2) {
+        return Some((rect.0 + DIFFICULTY_2_DEST.0 - DIFFICULTY_2_SOURCE.0, rect.1 + DIFFICULTY_2_DEST.1 - DIFFICULTY_2_SOURCE.1, rect.2, rect.3));
+    }
     if !item_visible(section, sky_captain, rect) {
         return None;
+    }
+    if section == Section::Mission && in_rect(DIFFICULTY_SOURCE, rect.0 + rect.2 / 2, rect.1 + rect.3 / 2) {
+        return Some((rect.0 + DIFFICULTY_DEST.0 - DIFFICULTY_SOURCE.0, rect.1 + DIFFICULTY_DEST.1 - DIFFICULTY_SOURCE.1, rect.2, rect.3));
     }
     let Some(p) = panel(section, sky_captain, single_player) else { return Some(rect) };
     let (sx, sy, sw, sh) = p.src;
@@ -200,6 +261,40 @@ fn compose_with_hint(source: &[u32], section: Section, sky_captain: bool, single
         return None;
     }
     let mut pixels = vec![0x00060e20; 640 * 480];
+    if section == Section::Mission {
+        // This card occupies only the masked left-hand area. Compositing the live
+        // frame afterwards keeps every visible game control above the decoration.
+        for y in 158..390usize {
+            for x in 18..246usize {
+                pixels[y * 640 + x] = if y == 158 || y == 389 || x == 18 || x == 245 {
+                    0x00142d4a
+                } else if y == 159 {
+                    0x000b9bd0
+                } else {
+                    0x00091427
+                };
+            }
+        }
+        for (y, value, colour) in [
+            (174usize, "MISSION", 0x009bdfff),
+            (200, "CHOOSE A MAP AND MODE", 0x00b4cfe2),
+            (220, "VIEW THE BRIEFING", 0x00b4cfe2),
+            (258, if single_player { "DIFFICULTY" } else { "PLAYER 1 DIFFICULTY" }, 0x009bdfff),
+            (330, if single_player || sky_captain { "" } else { "PLAYER 2 DIFFICULTY" }, 0x009bdfff),
+        ] {
+            for (i, byte) in value.bytes().enumerate() {
+                if let Some(glyph) = byte.checked_sub(FIRST).and_then(|n| GLYPHS.get(n as usize)) {
+                    for (dy, row) in glyph.iter().enumerate() {
+                        for dx in 0..8usize {
+                            if row & (1 << dx) != 0 {
+                                pixels[(y + dy) * 640 + 30 + i * 8 + dx] = colour;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     for y in 26..480 {
         for x in 0..640 {
             if let Some((sx, sy)) = source_point(section, sky_captain, single_player, x, y) {
@@ -261,6 +356,70 @@ fn compose_with_hint(source: &[u32], section: Section, sky_captain: bool, single
         }
     }
     Some(pixels)
+}
+
+/// Draw the currently selected map or mission between the navigation buttons.
+pub fn draw_map_selection(pixels: &mut [u32], progress: &Progress) {
+    if pixels.len() != 640 * 480 {
+        return;
+    }
+    let mut buttons = vec![
+        (map_button_display(progress.mode, false), "< PREV"),
+        (map_button_display(progress.mode, true), "NEXT >"),
+    ];
+    if progress.mode == Mode::PrecinctAssault {
+        buttons.push((TUTORIAL, "TUTORIAL"));
+    }
+    for ((x, y, w, h), label) in buttons {
+        for yy in y..y + h {
+            for xx in x..x + w {
+                pixels[(yy * 640 + xx) as usize] = if yy == y || yy == y + h - 1 || xx == x || xx == x + w - 1 {
+                    0x000b9bd0
+                } else {
+                    0x000b1b31
+                };
+            }
+        }
+        for (i, byte) in label.bytes().enumerate() {
+            if let Some(glyph) = byte.checked_sub(FIRST).and_then(|n| GLYPHS.get(n as usize)) {
+                for (dy, row) in glyph.iter().enumerate() {
+                    for dx in 0..8usize {
+                        if row & (1 << dx) != 0 {
+                            pixels[(y as usize + 8 + dy) * 640 + x as usize + 8 + i * 8 + dx] = 0x00b4e8ff;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let selected = match progress.mode {
+        Mode::CrimeWar => progress.crime_selected,
+        Mode::PrecinctAssault => progress.precinct_map,
+        Mode::Unknown => None,
+    };
+    let label = selected.map_or_else(|| "?".to_string(), |n| (n + 1).to_string());
+    let prev = map_button_display(progress.mode, false);
+    let next = map_button_display(progress.mode, true);
+    let left = (prev.0 + prev.2) as usize;
+    let right = next.0 as usize;
+    let top = prev.1 as usize;
+    for y in top..top + 24 {
+        for x in left..right {
+            pixels[y * 640 + x] = 0x000b1b31;
+        }
+    }
+    let x = (left + right) / 2 - label.len() * 4;
+    for (i, byte) in label.bytes().enumerate() {
+        if let Some(glyph) = byte.checked_sub(FIRST).and_then(|n| GLYPHS.get(n as usize)) {
+            for (dy, row) in glyph.iter().enumerate() {
+                for dx in 0..8 {
+                    if row & (1 << dx) != 0 {
+                        pixels[(top + 8 + dy) * 640 + x + i * 8 + dx] = 0x00b4e8ff;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Draw the read-only recorded statistics into the central 640x480 frame.
@@ -491,6 +650,10 @@ impl Canvas {
 
 /// Background artwork and live progress panels; the game frame is drawn on top.
 pub fn background(progress: &Progress) -> Vec<u32> {
+    background_for_section(progress, section())
+}
+
+fn background_for_section(progress: &Progress, current_section: Section) -> Vec<u32> {
     let mode = match progress.mode {
         Mode::CrimeWar => "CRIME WAR",
         Mode::PrecinctAssault => "PRECINCT",
@@ -513,15 +676,22 @@ pub fn background(progress: &Progress) -> Vec<u32> {
         canvas.rect(0, y, WIDTH, 1, 0x00050b00 | blue);
     }
     canvas.panel(8, 24, 104, 92, "FUTURE COP", "L.A.P.D.");
-    canvas.panel(8, 130, 104, 82, "MODE", mode);
-    canvas.panel(848, 24, 104, 92, "CRIME WAR", "UNLOCKED");
-    canvas.text(858, 72, &crime, 0x009bdfff);
-    let selected = progress.crime_selected.map_or_else(|| "SELECT ?".to_string(), |n| format!("SELECT {}", n + 1));
-    canvas.text(858, 88, &selected, 0x00537c9e);
-    canvas.panel(848, 130, 104, 92, "PRECINCT", "UNLOCKED");
-    canvas.text(858, 178, &precinct, 0x009bdfff);
-    let selected = progress.precinct_selected.map_or_else(|| "LV ?".to_string(), |n| format!("LV {}", n + 1));
-    canvas.text(858, 194, &format!("{} {}", map, selected), 0x00537c9e);
+    if current_section != Section::Mission {
+        canvas.panel(8, 130, 104, 82, "MODE", mode);
+    }
+    if current_section != Section::Mission || progress.mode == Mode::CrimeWar {
+        canvas.panel(848, 24, 104, 92, "CRIME WAR", "UNLOCKED");
+        canvas.text(858, 72, &crime, 0x009bdfff);
+        let selected = progress.crime_selected.map_or_else(|| "SELECT ?".to_string(), |n| format!("SELECT {}", n + 1));
+        canvas.text(858, 88, &selected, 0x00537c9e);
+    }
+    if current_section != Section::Mission || progress.mode == Mode::PrecinctAssault {
+        let top = if current_section == Section::Mission { 24 } else { 130 };
+        canvas.panel(848, top, 104, 92, "PRECINCT", "UNLOCKED");
+        canvas.text(858, top + 48, &precinct, 0x009bdfff);
+        let selected = progress.precinct_selected.map_or_else(|| "LV ?".to_string(), |n| format!("LV {}", n + 1));
+        canvas.text(858, top + 64, &format!("{} {}", map, selected), 0x00537c9e);
+    }
     canvas.pixels
 }
 
@@ -577,6 +747,95 @@ mod tests {
     }
 
     #[test]
+    fn mission_guide_preserves_visible_game_pixels_and_input() {
+        let source = vec![0x00123456; 640 * 480];
+        for sky in [false, true] {
+            let frame = compose_with_hint(&source, Section::Mission, sky, true, 0).unwrap();
+            for y in 26..480 {
+                for x in 0..640 {
+                    if visible(Section::Mission, sky, x, y)
+                        && !in_rect(DIFFICULTY_SOURCE, x, y)
+                        && !in_rect(DIFFICULTY_DEST, x, y)
+                        && map_button_at(x, y).is_none()
+                    {
+                        assert_eq!(frame[(y * 640 + x) as usize], source[(y * 640 + x) as usize]);
+                        assert_eq!(source_point(Section::Mission, sky, true, x, y), Some((x, y)));
+                    }
+                }
+            }
+            assert_ne!(frame[160 * 640 + 20], 0x00060e20);
+            assert_eq!(source_point(Section::Mission, sky, true, 20, 160), None);
+        }
+    }
+
+    #[test]
+    fn map_navigation_hit_areas_do_not_overlap_difficulty() {
+        for (rect, forward) in [(MAP_PREV, false), (MAP_NEXT, true)] {
+            assert_eq!(map_button_at(rect.0, rect.1), Some(forward));
+            assert_eq!(map_button_at(rect.0 + rect.2 - 1, rect.1 + rect.3 - 1), Some(forward));
+            assert!(!in_rect(DIFFICULTY_DEST, rect.0, rect.1));
+        }
+        assert_eq!(map_button_at(MAP_PREV.0 + MAP_PREV.2, MAP_PREV.1), None);
+    }
+
+    #[test]
+    fn selected_map_number_tracks_the_active_mode() {
+        let mut progress = Progress::decode(&[0; 19]).unwrap();
+        let mut first = vec![0; 640 * 480];
+        draw_map_selection(&mut first, &progress);
+        progress.precinct_map = Some(3);
+        let mut fourth = vec![0; 640 * 480];
+        draw_map_selection(&mut fourth, &progress);
+        assert_ne!(first, fourth);
+        progress.mode = Mode::CrimeWar;
+        progress.crime_selected = Some(3);
+        let mut crime = vec![0; 640 * 480];
+        draw_map_selection(&mut crime, &progress);
+        assert_ne!(fourth, crime); // The two modes use different button positions.
+    }
+
+    #[test]
+    fn difficulty_moves_with_its_input_and_focus() {
+        for sky in [false, true] {
+            for rect in [(3, 453, 12, 20), (83, 453, 12, 20)] {
+                let shown = display_rect(Section::Mission, sky, true, rect).unwrap();
+                let x = shown.0 + shown.2 / 2;
+                let y = shown.1 + shown.3 / 2;
+                assert_eq!(source_point(Section::Mission, sky, true, x, y), Some((rect.0 + rect.2 / 2, rect.1 + rect.3 / 2)));
+                assert!(display_rect(Section::Loadout, sky, true, rect).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn second_player_difficulty_moves_without_hiding_sky_captain() {
+        for x in [329, 409] {
+            let rect = (x, 453, 12, 20);
+            let shown = display_rect(Section::Mission, false, false, rect).unwrap();
+            let point = (shown.0 + shown.2 / 2, shown.1 + shown.3 / 2);
+            assert_eq!(source_point(Section::Mission, false, false, point.0, point.1), Some((x + 6, 463)));
+            assert!(display_rect(Section::Loadout, false, false, rect).is_none());
+        }
+        assert_eq!(source_point(Section::Mission, true, true, 330, 463), Some((330, 463)));
+        assert!(MAP_PREV.0 + MAP_PREV.2 <= 320 && MAP_NEXT.0 + MAP_NEXT.2 <= 320);
+        let source = vec![0x00123456; 640 * 480];
+        let frame = compose_with_hint(&source, Section::Mission, true, true, 0).unwrap();
+        assert_eq!(frame[335 * 640 + 400], source[335 * 640 + 400]);
+    }
+
+    #[test]
+    fn mission_sidebar_only_shows_current_mode() {
+        let mut progress = Progress::decode(&[0; 19]).unwrap();
+        let precinct = background_for_section(&progress, Section::Mission);
+        progress.mode = Mode::CrimeWar;
+        let crime = background_for_section(&progress, Section::Mission);
+        let classic = background_for_section(&progress, Section::Classic);
+        assert_ne!(precinct, crime);
+        assert_eq!(crime[(130 * WIDTH + 848) as usize], precinct[(130 * WIDTH + 848) as usize]);
+        assert_ne!(classic[(130 * WIDTH + 848) as usize], crime[(130 * WIDTH + 848) as usize]);
+    }
+
+    #[test]
     fn centered_panels_map_input_and_focus_back_to_game_coordinates() {
         for (section, sky, rect) in [
             (Section::Settings, false, (74, 236, 160, 18)),
@@ -605,13 +864,14 @@ mod tests {
             assert!(visible(Section::Mission, true, x, 470));
             assert!(!visible(Section::Loadout, true, x, 470));
             assert!(!visible(Section::Mission, false, x, 470));
-            assert!(visible(Section::Loadout, false, x, 470));
+            assert_eq!(visible(Section::Loadout, false, x, 470), !in_rect(DIFFICULTY_2_MASK, x, 470));
             assert!(visible(Section::Classic, true, x, 470));
         }
         let arrow = (328, 455, 12, 20);
         assert!(item_visible(Section::Mission, true, arrow));
         assert!(!item_visible(Section::Loadout, true, arrow));
-        assert!(item_visible(Section::Loadout, false, arrow));
+        assert!(!item_visible(Section::Loadout, false, arrow));
+        assert!(display_rect(Section::Mission, false, false, arrow).is_some());
         let source = vec![0x00123456; 640 * 480];
         let mission = compose(&source, Section::Mission, true, true).unwrap();
         let loadout = compose(&source, Section::Loadout, true, true).unwrap();

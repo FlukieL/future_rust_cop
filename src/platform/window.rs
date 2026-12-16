@@ -28,6 +28,7 @@ pub enum Input {
     Button(u8, bool),
     /// mouse wheel: lines, positive away from the user
     Wheel(i32),
+    Tutorial,
     Close,
     Focus(bool),
     /// scripted only: a dword written to guest memory (address, value)
@@ -887,12 +888,23 @@ impl ApplicationHandler for App {
                 if self.menu_interactive() {
                     (x, y) = if self.cursor_in_frame() {
                         let progress = super::alternative_menu::progress();
-                        super::alternative_menu::source_point(
-                            super::alternative_menu::section(),
-                            progress.as_ref().is_some_and(|p| p.sky_captain),
-                            progress.as_ref().is_some_and(|p| p.single_player),
-                            x, y,
-                        ).unwrap_or((-1, -1))
+                        let section = super::alternative_menu::section();
+                        let mode = progress.as_ref().map_or(super::alternative_menu::Mode::Unknown, |p| p.mode);
+                        let (tx, ty, tw, th) = super::alternative_menu::TUTORIAL;
+                        let virtual_control = section == super::alternative_menu::Section::Mission
+                            && (super::alternative_menu::map_button_at_mode(mode, x, y).is_some()
+                                || (mode == super::alternative_menu::Mode::PrecinctAssault
+                                    && x >= tx && x < tx + tw && y >= ty && y < ty + th));
+                        if virtual_control {
+                            (-1, -1)
+                        } else {
+                            super::alternative_menu::source_point(
+                                section,
+                                progress.as_ref().is_some_and(|p| p.sky_captain),
+                                progress.as_ref().is_some_and(|p| p.single_player),
+                                x, y,
+                            ).unwrap_or((-1, -1))
+                        }
                     } else {
                         (-1, -1)
                     };
@@ -930,6 +942,23 @@ impl ApplicationHandler for App {
                             super::alternative_menu::select(tab);
                         }
                         return;
+                    }
+                    if super::alternative_menu::section() == super::alternative_menu::Section::Mission {
+                        let mode = super::alternative_menu::progress().map_or(super::alternative_menu::Mode::Unknown, |p| p.mode);
+                        if let Some(forward) = super::alternative_menu::map_button_at_mode(mode, x, y) {
+                            self.menu_consumed[b as usize] = true;
+                            if b == 0 {
+                                super::menupad::select_adjacent_map(&mut self.input, forward);
+                            }
+                            return;
+                        }
+                        let (tx, ty, tw, th) = super::alternative_menu::TUTORIAL;
+                        if mode == super::alternative_menu::Mode::PrecinctAssault
+                            && x >= tx && x < tx + tw && y >= ty && y < ty + th {
+                            self.menu_consumed[b as usize] = true;
+                            if b == 0 { self.push(Input::Tutorial); }
+                            return;
+                        }
                     }
                     if super::alternative_menu::section() == super::alternative_menu::Section::Stats {
                         if let Some(page) = super::alternative_menu::stats_page_at(x, y) {

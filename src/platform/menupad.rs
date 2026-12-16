@@ -137,6 +137,51 @@ fn items() -> Vec<Rect> {
     v
 }
 
+fn next_map(current: u8, count: u8, forward: bool) -> Option<u8> {
+    if count == 0 || current >= count {
+        return None;
+    }
+    Some(if forward { (current + 1) % count } else { (current + count - 1) % count })
+}
+
+/// Queue a normal click on the game's map item, leaving its selection handler in charge.
+pub fn select_adjacent_map(input: &mut VecDeque<Input>, forward: bool) {
+    use super::alternative_menu::{self, Mode};
+    let Some(progress) = alternative_menu::progress() else { return };
+    let (current, count) = match progress.mode {
+        Mode::CrimeWar => (progress.crime_selected, progress.crime_war.min(7) + 1),
+        Mode::PrecinctAssault => (progress.precinct_map, 6),
+        Mode::Unknown => return,
+    };
+    let Some(target) = current.and_then(|n| next_map(n, count, forward)) else { return };
+    let m = mem();
+    let menu = m.rd32(MENU.at());
+    if menu == 0 { return; }
+    for p in 0..4 {
+        let panel = m.rd32(menu + 4 * p);
+        if panel == 0 { continue; }
+        let (first, count) = (m.rd32(panel + 0xc), m.rd32(panel + 0x10).min(256));
+        for k in 0..count {
+            let it = first + k * ITEM_SIZE;
+            if m.rd32(it + 0x20) != Us(0x40a7f0).at()
+                || m.rd32(it) != target as u32 || m.rd32(it + 0x18) & 0xc != 0 {
+                continue;
+            }
+            let state = m.rd16(it + 0x16) as i16 as i32 as u32;
+            let pics = m.rd32(it + 0x10) + state.wrapping_mul(12);
+            let Some(img) = (0..3).map(|n| image(m.rd32(pics + 4 * n))).find(|&i| i != 0) else { continue };
+            let (w, h) = (m.rd32(img + 0x18) as i32, m.rd32(img + 0x1c) as i32);
+            if w <= 0 || h <= 0 { continue; }
+            let x = m.rd32(it + 8) as i32 + w / 2;
+            let y = m.rd32(it + 0xc) as i32 + h / 2;
+            input.push_back(Input::Move(x, y));
+            input.push_back(Input::Button(0, true));
+            input.push_back(Input::Button(0, false));
+            return;
+        }
+    }
+}
+
 fn centre(r: &Rect) -> (i32, i32) {
     (r.0 + r.2 / 2, r.1 + r.3 / 2)
 }
@@ -331,23 +376,52 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
         let sky_captain = progress.as_ref().is_some_and(|p| p.sky_captain);
         let single_player = progress.as_ref().is_some_and(|p| p.single_player);
         items.retain(|&r| super::alternative_menu::display_rect(section, sky_captain, single_player, r).is_some());
+        if section == super::alternative_menu::Section::Mission {
+            items.extend([super::alternative_menu::MAP_PREV, super::alternative_menu::MAP_NEXT]);
+            if progress.as_ref().is_some_and(|p| p.mode == super::alternative_menu::Mode::PrecinctAssault) {
+                items.push(super::alternative_menu::TUTORIAL);
+            }
+        }
     }
+    let display = |r: Rect| {
+        if sectioned {
+            let section = super::alternative_menu::section();
+            if section == super::alternative_menu::Section::Mission
+                && (r == super::alternative_menu::MAP_PREV || r == super::alternative_menu::MAP_NEXT) {
+                let mode = super::alternative_menu::progress().map_or(super::alternative_menu::Mode::Unknown, |p| p.mode);
+                return super::alternative_menu::map_button_display(mode, r == super::alternative_menu::MAP_NEXT);
+            }
+            if section == super::alternative_menu::Section::Mission && r == super::alternative_menu::TUTORIAL {
+                return r;
+            }
+            let progress = super::alternative_menu::progress();
+            super::alternative_menu::display_rect(section,
+                progress.as_ref().is_some_and(|p| p.sky_captain),
+                progress.as_ref().is_some_and(|p| p.single_player), r).unwrap_or(r)
+        } else {
+            r
+        }
+    };
     // the menu changed under the frame: no focus
     if s.focus.is_some_and(|f| !items.contains(&f)) {
         s.focus = None;
     }
     if !items.is_empty() {
         if let Some(d) = repeat(&mut s, d, now) {
-            let from = s.focus.map_or((m.rd32(MOUSE.at()) as i32, m.rd32(MOUSE.at() + 4) as i32), |f| centre(&f));
+            let shown: Vec<Rect> = items.iter().copied().map(display).collect();
+            let from = s.focus.map_or((m.rd32(MOUSE.at()) as i32, m.rd32(MOUSE.at() + 4) as i32), |f| centre(&display(f)));
             let cur = s.focus.and_then(|f| items.iter().position(|&r| r == f));
             let came = s.came.and_then(|(r, way)| Some((items.iter().position(|&q| q == r)?, way)));
-            if let Some(r) = nearest(&items, cur, came, from, d).map(|k| items[k]) {
+            if let Some(r) = nearest(&shown, cur, came, from, d).map(|k| items[k]) {
                 s.came = s.focus.map(|f| (f, d));
                 let (x, y) = centre(&r);
                 if trace() {
                     log!("menu pad: {d:?} from {from:?} to {x},{y} ({} items)", items.len());
                 }
-                input.push_back(Input::Move(x, y));
+                if !sectioned || super::alternative_menu::section() != super::alternative_menu::Section::Mission
+                    || (r != super::alternative_menu::MAP_PREV && r != super::alternative_menu::MAP_NEXT && r != super::alternative_menu::TUTORIAL) {
+                    input.push_back(Input::Move(x, y));
+                }
                 s.focus = Some(r);
             }
         }
@@ -363,8 +437,16 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
                     s.focus = Some(r);
                 }
             }
-            s.clicked = true;
-            input.push_back(Input::Button(0, true));
+            if sectioned && super::alternative_menu::section() == super::alternative_menu::Section::Mission
+                && s.focus == Some(super::alternative_menu::TUTORIAL) {
+                input.push_back(Input::Tutorial);
+            } else if sectioned && super::alternative_menu::section() == super::alternative_menu::Section::Mission
+                && s.focus.is_some_and(|r| r == super::alternative_menu::MAP_PREV || r == super::alternative_menu::MAP_NEXT) {
+                select_adjacent_map(input, s.focus == Some(super::alternative_menu::MAP_NEXT));
+            } else {
+                s.clicked = true;
+                input.push_back(Input::Button(0, true));
+            }
         }
     } else {
         s.dir = None;
@@ -374,7 +456,20 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
         let progress = super::alternative_menu::progress();
         let sky_captain = progress.as_ref().is_some_and(|p| p.sky_captain);
         let single_player = progress.as_ref().is_some_and(|p| p.single_player);
-        s.focus.and_then(|r| super::alternative_menu::display_rect(super::alternative_menu::section(), sky_captain, single_player, r))
+        s.focus.and_then(|r| {
+            if super::alternative_menu::section() == super::alternative_menu::Section::Mission
+                && (r == super::alternative_menu::MAP_PREV || r == super::alternative_menu::MAP_NEXT) {
+                Some(super::alternative_menu::map_button_display(
+                    progress.as_ref().map_or(super::alternative_menu::Mode::Unknown, |p| p.mode),
+                    r == super::alternative_menu::MAP_NEXT,
+                ))
+            } else if super::alternative_menu::section() == super::alternative_menu::Section::Mission
+                && r == super::alternative_menu::TUTORIAL {
+                Some(r)
+            } else {
+                super::alternative_menu::display_rect(super::alternative_menu::section(), sky_captain, single_player, r)
+            }
+        })
     } else {
         s.focus
     };
@@ -465,6 +560,16 @@ mod tests {
             buttons: 0, dir: None, clicked: false, space: false,
             focus: None, drawn: None, pad_last: false, came: None,
         }
+    }
+
+    #[test]
+    fn map_sequence_wraps_and_rejects_invalid_values() {
+        assert_eq!(next_map(0, 4, false), Some(3));
+        assert_eq!(next_map(3, 4, true), Some(0));
+        assert_eq!(next_map(1, 4, true), Some(2));
+        assert_eq!(next_map(0, 1, false), Some(0));
+        assert_eq!(next_map(4, 4, true), None);
+        assert_eq!(next_map(0, 0, true), None);
     }
 
     #[test]

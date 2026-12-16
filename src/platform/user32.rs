@@ -191,6 +191,7 @@ fn poll(wait: Duration) {
                 let (x, y) = s.mouse;
                 s.queue.push_back(m(WM_MOUSEWHEEL, buttons(&s.keys) | ((n * 120) as u32) << 16, (x as u32 & 0xffff) | (y as u32) << 16));
             }
+            Input::Tutorial => s.queue.push_back(m(0xBFC1, 0, 0)),
             Input::Close => s.queue.push_back(m(WM_CLOSE, 0, 0)),
             // The game pauses itself when it is deactivated (WM_ACTIVATEAPP 0), as Windows 98
             // games did; here it keeps running in the background. Keys held when the window
@@ -308,6 +309,19 @@ fn controller_mouse_button(m: &Msg, hooks: &[u32]) -> Option<u32> {
 
 /// What DispatchMessageA does with a message.
 pub fn dispatch(c: &mut Cpu, m: &Msg) -> u32 {
+    if m.msg == 0xBFC1 {
+        if super::alternative_menu::enabled()
+            && super::alternative_menu::section() == super::alternative_menu::Section::Mission
+            && !super::dialog::any_open()
+            && super::alternative_menu::progress().is_some_and(|p| p.mode == super::alternative_menu::Mode::PrecinctAssault)
+        {
+            let mem = super::mem();
+            mem.wr32(crate::ver::Us(0x48c894).at(), u32::MAX);
+            let flag = if mem.rd8(crate::ver::Us(0x4a0060).at()) != 0 { 0x3c } else { 0x40 };
+            guest_call(c, crate::ver::Us(0x408800).at(), &[crate::ver::Us(0x488bb8).at(), 0, flag, 0x1e, 0x200, 0x120]);
+        }
+        return 0;
+    }
     if m.msg == WM_TIMER && m.lp != 0 {
         return guest_call(c, m.lp, &[m.hwnd, m.msg, m.wp, super::kernel32::ms_since_start()]);
     }

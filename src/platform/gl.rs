@@ -278,9 +278,11 @@ impl Gl {
                 progress.is_some_and(|p| p.sky_captain),
                 progress.is_some_and(|p| p.single_player),
             )?;
-            if section == super::alternative_menu::Section::Stats {
-                if let Some(progress) = progress {
-                    super::alternative_menu::draw_stats(&mut frame, progress, self.menu_stats_page);
+            if let Some(progress) = progress {
+                match section {
+                    super::alternative_menu::Section::Mission => super::alternative_menu::draw_map_selection(&mut frame, progress),
+                    super::alternative_menu::Section::Stats => super::alternative_menu::draw_stats(&mut frame, progress, self.menu_stats_page),
+                    _ => {}
                 }
             }
             Some(frame)
@@ -302,15 +304,18 @@ impl Gl {
         let mut changed = self.menu_shell_active != active;
         self.menu_shell_active = active;
         let section = active.then(super::alternative_menu::section);
+        let section_changed = self.menu_section != section;
         let sky_captain = progress.as_ref().is_some_and(|p| p.sky_captain);
         let old_sky_captain = self.menu_progress.as_ref().is_some_and(|p| p.sky_captain);
         let single_player = progress.as_ref().is_some_and(|p| p.single_player);
         let old_single_player = self.menu_progress.as_ref().is_some_and(|p| p.single_player);
         let hint = if active { super::alternative_menu::hint() } else { 0 };
         let page = super::alternative_menu::stats_page();
-        let stats_changed = section == Some(super::alternative_menu::Section::Stats)
-            && (self.menu_progress.as_ref() != progress.as_ref() || self.menu_stats_page != page);
-        if self.menu_section != section || (active && (sky_captain != old_sky_captain || single_player != old_single_player || hint != self.menu_hint || stats_changed)) {
+        let progress_changed = self.menu_progress.as_ref() != progress.as_ref();
+        let content_changed = (section == Some(super::alternative_menu::Section::Mission) && progress_changed)
+            || (section == Some(super::alternative_menu::Section::Stats)
+                && (progress_changed || self.menu_stats_page != page));
+        if section_changed || (active && (sky_captain != old_sky_captain || single_player != old_single_player || hint != self.menu_hint || content_changed)) {
             self.menu_section = section;
             self.menu_stats_page = page;
             self.menu_hint = hint;
@@ -318,9 +323,11 @@ impl Gl {
                 if let Some(raw) = &self.raw_frame {
                     let composed = section.and_then(|s| {
                         let mut frame = super::alternative_menu::compose(raw, s, sky_captain, single_player)?;
-                        if s == super::alternative_menu::Section::Stats {
-                            if let Some(progress) = progress.as_ref() {
-                                super::alternative_menu::draw_stats(&mut frame, progress, page);
+                        if let Some(progress) = progress.as_ref() {
+                            match s {
+                                super::alternative_menu::Section::Mission => super::alternative_menu::draw_map_selection(&mut frame, progress),
+                                super::alternative_menu::Section::Stats => super::alternative_menu::draw_stats(&mut frame, progress, page),
+                                _ => {}
                             }
                         }
                         Some(frame)
@@ -331,7 +338,7 @@ impl Gl {
             changed = true;
         }
         if let Some(progress) = progress {
-            if self.menu_progress.as_ref() != Some(&progress) {
+            if section_changed || self.menu_progress.as_ref() != Some(&progress) {
                 let t = *self.menu_shell.get_or_insert_with(|| texture(&self.gl, true));
                 let pixels = super::alternative_menu::background(&progress);
                 upload(&self.gl, t, &pixels, super::alternative_menu::WIDTH, super::alternative_menu::HEIGHT);
