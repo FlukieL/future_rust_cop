@@ -1446,11 +1446,14 @@ pub fn robot_physics(c: &mut Cpu) {
     let analog = (controls & MOVE_BITS != 0).then(|| analog_for(actor, controls)).flatten();
     let before = m.rd16(actor + HEADING) as i32 & 0xfff;
     let direction = m.rd8(data + 0xc0) as i8;
+    let position = [m.rd32(actor + 0x50) as i32, m.rd32(actor + 0x58) as i32];
     let previous = ANALOG_MOVE.replace(analog);
     call_original(c, ROBOT_PHYSICS.at());
     ANALOG_MOVE.set(previous);
+    super::achievements::travel(actor, position, [m.rd32(actor + 0x50) as i32, m.rd32(actor + 0x58) as i32]);
     // the transform's vibration (`rumble.rs`)
     super::rumble::transform(actor, direction);
+    super::achievements::transform(actor, direction, m.rd8(data + 0xc0) as i8);
 
     let Some(amount) = analog.and_then(|a| a.turn) else { return };
     debug_assert!(controls & TURN_BITS != 0);

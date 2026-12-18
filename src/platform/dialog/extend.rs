@@ -160,6 +160,8 @@ const GLYPH_STYLE: u32 = FIRST_OURS + 42;
 pub const GAMEPAD_SECONDARY: u32 = FIRST_OURS + 44;
 /// Preferences: skip the logo and intro videos at the start (`dshow::skip_intro`).
 const SKIP_INTRO: u32 = FIRST_OURS + 43;
+/// Shared launcher preference; takes effect when the game restarts.
+pub(super) const MODERN_UI: u32 = FIRST_OURS + 48; // Audio track IDs are used in a different dialog.
 /// The Controller dialog's "Player1" / "Player2 " titles.
 const PLAYER_TITLES: [u32; 2] = [1025, 1154];
 
@@ -481,10 +483,11 @@ pub fn adjust(template: u32, t: &mut Template) {
         }
         if let Some(y) = t.items.iter().find(|i| i.id == OK).map(|i| i.rect[1]) {
             for item in t.items.iter_mut().filter(|i| i.id == OK || i.id == CANCEL) {
-                item.rect[1] += 15;
+                item.rect[1] += 30;
             }
-            t.rect[3] += 15;
+            t.rect[3] += 30;
             t.items.push(Item { class: Class::Button, id: SKIP_INTRO, text: "Skip Intro Videos".into(), style: VISIBLE | TABSTOP | 3, ex_style: 0, rect: [7, y + 2, 120, 9] });
+            t.items.push(Item { class: Class::Button, id: MODERN_UI, text: "Modern UI (restart required)".into(), style: VISIBLE | TABSTOP | 3, ex_style: 0, rect: [7, y + 17, t.rect[2] - 14, 9] });
         }
     }
 }
@@ -657,6 +660,9 @@ pub fn init(d: &mut Dialog) {
         }
         if let Some(c) = d.control(SKIP_INTRO) {
             c.check = crate::platform::dshow::skip_intro() as u32;
+        }
+        if let Some(c) = d.control(MODERN_UI) {
+            c.check = crate::platform::alternative_menu::saved_preference() as u32;
         }
         let fps = crate::platform::fps::chosen();
         if let Some(c) = d.control(FRAME_RATE) {
@@ -870,6 +876,13 @@ pub fn ok(d: &mut Dialog) {
         }
         if let Some(on) = d.control(SKIP_INTRO).map(|c| c.check != 0) {
             crate::platform::dshow::set_skip_intro(on);
+        }
+        if let Some(on) = d.control(MODERN_UI).map(|c| c.check != 0) {
+            if on != crate::platform::alternative_menu::saved_preference() {
+                if let Err(e) = crate::platform::alternative_menu::save_preference(on) {
+                    super::log!("preferences: could not save modern UI setting: {e}");
+                }
+            }
         }
         if let Some(on) = d.control(VSYNC).map(|c| c.check != 0) {
             crate::platform::fps::set_vsync(on);

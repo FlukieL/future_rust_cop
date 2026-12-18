@@ -41,6 +41,7 @@ pub mod menumusic;
 pub mod menupad;
 pub mod alternative_menu;
 pub mod misc;
+pub mod achievements;
 pub mod progress_stats;
 pub mod record;
 pub mod rumble;
@@ -784,6 +785,9 @@ pub const HOOKS: &[(crate::ver::Us, crate::rt::Hook)] = &[
     (cheats::FRAME_WAIT, cheats::frame_wait),
     (savestate::MISSION_LOOP, savestate::mission_loop),
     (progress_stats::SCORE_SCREEN, progress_stats::score_screen),
+    (achievements::ROBOT_DEATH, achievements::robot_death),
+    (achievements::UNIT_REMOVED, achievements::unit_removed),
+    (achievements::SKY_CAPTAIN_UPDATE, achievements::sky_captain_update),
     (effects::GLOW_DRAW, effects::glow_draw),
     (shadows::NCLIP, shadows::nclip),
     (shadows::ACTORS_DRAW, shadows::actors_draw),

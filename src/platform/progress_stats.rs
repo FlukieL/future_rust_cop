@@ -34,11 +34,14 @@ pub struct Stats {
     pub precinct_losses: [u64; PRECINCT_MAPS],
     #[serde(default)]
     pub precinct_difficulties: [u8; PRECINCT_MAPS],
+    /// Maps whose final level was won after this field was introduced.
+    #[serde(default)]
+    pub precinct_completed_maps: u8,
 }
 
 impl Default for Stats {
     fn default() -> Self {
-        Self { version: VERSION, crime_war_difficulties: [0; MISSIONS], recorded_wins: 0, mission_wins: [0; MISSIONS], mission_losses: [0; MISSIONS], precinct_wins: [0; PRECINCT_MAPS], precinct_losses: [0; PRECINCT_MAPS], precinct_difficulties: [0; PRECINCT_MAPS] }
+        Self { version: VERSION, crime_war_difficulties: [0; MISSIONS], recorded_wins: 0, mission_wins: [0; MISSIONS], mission_losses: [0; MISSIONS], precinct_wins: [0; PRECINCT_MAPS], precinct_losses: [0; PRECINCT_MAPS], precinct_difficulties: [0; PRECINCT_MAPS], precinct_completed_maps: 0 }
     }
 }
 
@@ -58,6 +61,9 @@ impl Stats {
         if outcome.progress != outcome.goal {
             self.precinct_wins[map] = self.precinct_wins[map].saturating_add(1);
             self.precinct_difficulties[map] |= 1 << outcome.difficulty;
+            if outcome.level == 9 {
+                self.precinct_completed_maps |= 1 << map;
+            }
         } else {
             self.precinct_losses[map] = self.precinct_losses[map].saturating_add(1);
         }
@@ -194,6 +200,7 @@ pub fn score_screen(c: &mut crate::rt::Cpu) {
             }
         }
     }
+    super::achievements::sync_progress();
     crate::rt::call_original(c, SCORE_SCREEN.at());
 }
 
@@ -229,6 +236,8 @@ pub fn record_result() {
             }
         }
     }
+    drop(tracker);
+    super::achievements::sync_progress();
 }
 
 #[cfg(test)]
@@ -288,6 +297,11 @@ mod tests {
         assert_eq!(stats.precinct_wins[2], 1);
         assert_eq!(stats.precinct_losses[2], 1);
         assert_eq!(stats.precinct_difficulties[2], 2);
+        assert_eq!(stats.precinct_completed_maps, 0);
+        assert!(stats.record_precinct(PrecinctOutcome { level: 9, progress: 0, ..win }));
+        assert_eq!(stats.precinct_completed_maps, 0);
+        assert!(stats.record_precinct(PrecinctOutcome { level: 9, ..win }));
+        assert_eq!(stats.precinct_completed_maps, 1 << 2);
     }
 
     #[test]

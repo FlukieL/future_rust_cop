@@ -1,14 +1,25 @@
-# Achievement ideas
+# Achievements
 
-These are proposals, not implemented unlocks. Statistics are installation-wide and begin
-when their respective tracking fields are introduced; older saves do not provide a reliable
-history of difficulty or completed attempts.
+Statistics are installation-wide and start when their respective tracking fields are
+introduced. Existing recorded results count, but game saves do not provide a reliable
+history of completed attempts.
 
-## Candidates using recorded Crime War results
+## Implemented
 
-- **First assignment:** complete any solo Crime War mission.
+- **I Live Again:** die five times in Precinct Assault.
+- **First Assignment:** complete a solo Crime War mission.
+- **Campaign Veteran:** record a solo win on each Crime War mission.
+- **Precinct Challenger:** win a solo Precinct Assault level.
+- **Precinct Commander:** win the final level of a solo Precinct Assault map.
+  This is recorded from the introduction of final-level tracking; older per-map totals
+  cannot establish which level was won.
+- **One For Each Year:** record 2,098 credited kills, combining historical unit/Sky
+  Captain kills and newer unit, Sky Captain and opposing robot counters. Kill tracking
+  is incomplete for some Crime War enemy types.
+
+## Other ideas (not implemented)
+
 - **Back on patrol:** complete the same mission more than once.
-- **Campaign veteran:** record a win on each Crime War mission.
 - **Profi patrol:** record a Profi win on each Crime War mission.
 
 Unlock decisions must use confirmed records, not inferred historical unlocks. Per-mission

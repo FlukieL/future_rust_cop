@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "fcop"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "ab_glyph",
  "cpal",
@@ -686,7 +686,7 @@ dependencies = [
 
 [[package]]
 name = "fcop-android"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "fcop",
  "winit",

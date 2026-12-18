@@ -406,10 +406,11 @@ Building it: `cargo build --release --manifest-path launcher/Cargo.toml` (its ow
 [egui](https://github.com/emilk/egui); the title font is Orbitron, SIL Open Font License,
 `launcher/assets/OFL.txt`).
 
-**Modern UI (Preview)** enables an experimental alternative menu shell with mission statistics.
-It can also be enabled for testing with `FCOP_ALT_MENU=1`
-(`src/platform/alternative_menu.rs`, proposed achievements in
-[`docs/achievements.md`](docs/achievements.md)).
+**Modern UI (Preview)** is enabled by default and provides an experimental alternative menu
+shell with mission statistics. Toggle it in the launcher or in the game's Preferences;
+changes in-game take effect after restarting. An existing disabled preference is preserved.
+`FCOP_ALT_MENU=0` or `FCOP_ALT_MENU=1` overrides the preference for a direct launch.
+See [`docs/achievements.md`](docs/achievements.md) for achievement details.
 
 A complete modern game interface and a fully compilation-free game executable are not yet available.
 

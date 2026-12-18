@@ -403,11 +403,14 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
             }
         } else if section == super::alternative_menu::Section::Stats {
             items.extend([
+                super::alternative_menu::STATS_GENERAL,
                 super::alternative_menu::STATS_CRIME,
                 super::alternative_menu::STATS_PRECINCT,
-                super::alternative_menu::STATS_PREV,
-                super::alternative_menu::STATS_NEXT,
+                super::alternative_menu::STATS_ACHIEVEMENTS,
             ]);
+            if matches!(super::alternative_menu::stats_page(), super::alternative_menu::StatsPage::CrimeWar | super::alternative_menu::StatsPage::PrecinctAssault) {
+                items.extend([super::alternative_menu::STATS_PREV, super::alternative_menu::STATS_NEXT]);
+            }
         }
         if section != super::alternative_menu::Section::Classic {
             items.push(super::alternative_menu::HELP);
@@ -493,8 +496,16 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
                 input.push_back(Input::QuitMenu);
             } else if sectioned && super::alternative_menu::section() == super::alternative_menu::Section::Stats {
                 match s.focus {
+                    Some(r) if r == super::alternative_menu::STATS_GENERAL => {
+                        super::alternative_menu::select_stats_page(super::alternative_menu::StatsPage::General);
+                        input.push_back(Input::MenuSound);
+                    }
                     Some(r) if r == super::alternative_menu::STATS_CRIME => input.push_back(Input::StatsMode(true)),
                     Some(r) if r == super::alternative_menu::STATS_PRECINCT => input.push_back(Input::StatsMode(false)),
+                    Some(r) if r == super::alternative_menu::STATS_ACHIEVEMENTS => {
+                        super::alternative_menu::select_stats_page(super::alternative_menu::StatsPage::Achievements);
+                        input.push_back(Input::MenuSound);
+                    }
                     Some(r) if r == super::alternative_menu::STATS_PREV => select_adjacent_map(input, false),
                     Some(r) if r == super::alternative_menu::STATS_NEXT => select_adjacent_map(input, true),
                     _ => {}

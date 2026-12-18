@@ -10,9 +10,9 @@ pub const SETTINGS_FILE: &str = "fcop-launcher.cfg";
 /// Backups go here, next to the launcher (not into `game_files`, which setup tidies).
 pub const BACKUP_DIR: &str = "fcop-backups";
 /// The files of the game folder a backup holds: saves, save state, settings and bindings.
-pub const SAVE_FILES: [&str; 8] = ["save.cfg", "autosave.cfg", "savestate.bin", "registry.txt", "controls.txt", "gamepad.txt", "gamepad-secondary.txt", crate::platform::progress_stats::FILE];
+pub const SAVE_FILES: [&str; 9] = ["save.cfg", "autosave.cfg", "savestate.bin", "registry.txt", "controls.txt", "gamepad.txt", "gamepad-secondary.txt", crate::platform::progress_stats::FILE, crate::platform::achievements::FILE];
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub iso: String,
     pub music_enabled: bool,
@@ -30,6 +30,17 @@ pub struct Settings {
     pub show_fps: Option<bool>,
     pub vibration: Option<bool>,
     pub swap_pads: Option<bool>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            iso: String::new(), music_enabled: false, music_path: String::new(),
+            modern_ui: false, alternative_menu: true, pad_log: false,
+            window_position: None, msaa: None, filtering: None, vsync: None,
+            show_fps: None, vibration: None, swap_pads: None,
+        }
+    }
 }
 
 fn flag(v: &str) -> Option<bool> {
@@ -56,8 +67,8 @@ impl Settings {
                 "iso" => r.iso = v.to_string(),
                 "music_enabled" => r.music_enabled = flag(v).unwrap_or(false),
                 "music_path" => r.music_path = v.to_string(),
-                "modern_ui" => r.modern_ui = flag(v).unwrap_or(false),
-                "alternative_menu" => r.alternative_menu = flag(v).unwrap_or(false),
+                "modern_ui" => { if let Some(value) = flag(v) { r.modern_ui = value; } }
+                "alternative_menu" => { if let Some(value) = flag(v) { r.alternative_menu = value; } }
                 "pad_log" => r.pad_log = flag(v).unwrap_or(false),
                 "window_position" => r.window_position = v.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
                 "msaa" => r.msaa = v.parse().ok().filter(|n| crate::platform::glide::MSAA_CHOICES.contains(n)),
@@ -133,6 +144,29 @@ impl Settings {
             cmd.env_remove(name);
         }
     }
+}
+
+/// Update only the modern-menu preference, preserving unrelated launcher configuration.
+pub fn set_alternative_menu(dir: &Path, enabled: bool) -> std::io::Result<()> {
+    let path = dir.join(SETTINGS_FILE);
+    let input = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    let mut out = String::new();
+    for line in input.lines() {
+        if !line.split_once('=').is_some_and(|(key, _)| key.trim() == "alternative_menu") {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push_str(&format!("alternative_menu={}\n", enabled as u8));
+    let tmp = dir.join(format!("{SETTINGS_FILE}.game.tmp"));
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, &path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// Read DWORD values from the game's own root registry key without modifying it.
@@ -516,16 +550,32 @@ mod tests {
     }
 
     #[test]
-    fn alternative_menu_is_opt_in_and_passed_to_game() {
-        assert!(!Settings::default().alternative_menu);
-        assert!(!Settings::parse("alternative_menu=invalid\n").alternative_menu);
+    fn alternative_menu_defaults_on_and_is_passed_to_game() {
+        assert!(Settings::default().alternative_menu);
+        assert!(Settings::parse("alternative_menu=invalid\n").alternative_menu);
         assert!(Settings::parse("alternative_menu=1\n").alternative_menu);
+        assert!(!Settings::parse("alternative_menu=0\n").alternative_menu);
 
         for (enabled, expected) in [(false, "0"), (true, "1")] {
             let mut cmd = Command::new("x");
             Settings { alternative_menu: enabled, ..Default::default() }.apply_env(&mut cmd);
             assert!(cmd.get_envs().any(|(k, v)| k == "FCOP_ALT_MENU" && v == Some(std::ffi::OsStr::new(expected))));
         }
+    }
+
+    #[test]
+    fn in_game_menu_preference_preserves_other_launcher_settings() {
+        let dir = temp("modern-menu");
+        std::fs::write(dir.join(SETTINGS_FILE), "iso=disc.iso\nfuture_option=keep\nalternative_menu=1\nalternative_menu=0\n").unwrap();
+        set_alternative_menu(&dir, true).unwrap();
+        let text = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+        assert!(text.contains("iso=disc.iso\n"));
+        assert!(text.contains("future_option=keep\n"));
+        assert_eq!(text.lines().filter(|line| line.starts_with("alternative_menu=")).count(), 1);
+        assert!(Settings::load(&dir).alternative_menu);
+        set_alternative_menu(&dir, false).unwrap();
+        assert!(!Settings::load(&dir).alternative_menu);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -559,20 +609,25 @@ mod tests {
         std::fs::create_dir_all(&game).unwrap();
         std::fs::write(game.join("save.cfg"), "old").unwrap();
         std::fs::write(game.join("savestate.bin"), "state").unwrap();
+        std::fs::write(game.join(crate::platform::achievements::FILE), "old stats").unwrap();
 
         let first = backup_saves(&game, &backups).unwrap();
         assert_eq!(std::fs::read_to_string(first.join("save.cfg")).unwrap(), "old");
         assert_eq!(std::fs::read_to_string(first.join("savestate.bin")).unwrap(), "state");
+        assert_eq!(std::fs::read_to_string(first.join(crate::platform::achievements::FILE)).unwrap(), "old stats");
 
         std::fs::write(game.join("save.cfg"), "new").unwrap();
+        std::fs::write(game.join(crate::platform::achievements::FILE), "new stats").unwrap();
         let name = first.file_name().unwrap().to_str().unwrap().to_string();
-        assert_eq!(restore_backup(&backups, &name, &game).unwrap(), 2);
+        assert_eq!(restore_backup(&backups, &name, &game).unwrap(), 3);
         assert_eq!(std::fs::read_to_string(game.join("save.cfg")).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(game.join(crate::platform::achievements::FILE)).unwrap(), "old stats");
         // the files replaced were backed up first
         let all = list_backups(&backups);
         assert_eq!(all.len(), 2);
         let kept = all.iter().find(|n| **n != name).unwrap();
         assert_eq!(std::fs::read_to_string(backups.join(kept).join("save.cfg")).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(backups.join(kept).join(crate::platform::achievements::FILE)).unwrap(), "new stats");
         std::fs::remove_dir_all(root).unwrap();
     }
 

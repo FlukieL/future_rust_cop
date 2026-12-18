@@ -52,6 +52,7 @@ const PREFERENCES: u32 = 101;
 const PREFERENCES_OK: u32 = 1001;
 const PREFERENCES_CANCEL: u32 = 1002;
 static SETTINGS_OPENING: AtomicBool = AtomicBool::new(false);
+static SETTINGS_QUIT: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug)]
 pub enum Kind {
@@ -338,6 +339,16 @@ impl Dialog {
         }
         if let Some(k) = self.find(PREFERENCES_OK).filter(|&k| self.controls[k].interactive()) {
             self.switch_to = Some(section);
+            self.click(k, out);
+        }
+    }
+
+    /// Apply Settings before requesting the main-menu Quit confirmation.
+    fn quit_from_settings(&mut self, out: &mut Vec<Notify>) {
+        if !self.settings_tab || self.result.is_some() {
+            return;
+        }
+        if let Some(k) = self.find(PREFERENCES_OK).filter(|&k| self.controls[k].interactive()) {
             self.click(k, out);
         }
     }
@@ -1111,7 +1122,17 @@ fn run(c: &mut Cpu, mut d: Dialog, param: u32) -> u32 {
         let mut wait = Duration::from_millis(10);
         while let Some(m) = user32::next_message(c, wait) {
             wait = Duration::ZERO;
-            if m.msg == 0xBFC7 {
+            if m.msg == 0xBFC4 && settings_preferences_active() {
+                let mut out = Vec::new();
+                if let Some(top) = stack().dialogs.last_mut().filter(|d| d.hwnd == hwnd) {
+                    top.quit_from_settings(&mut out);
+                }
+                deliver(c, out);
+                // Only defer Quit if the Preferences OK handler actually closed the dialog.
+                if stack().dialogs.iter().any(|d| d.hwnd == hwnd && d.settings_tab && d.result.is_some()) {
+                    SETTINGS_QUIT.store(true, Ordering::SeqCst);
+                }
+            } else if m.msg == 0xBFC7 {
                 let mut out = Vec::new();
                 if let Some(section) = super::alternative_menu::Section::ALL.get(m.wp as usize).copied() {
                     if let Some(top) = stack().dialogs.last_mut() {
@@ -1266,9 +1287,13 @@ pub fn settings_preferences_active() -> bool {
 
 /// Run the game's menu Settings callback and mark only its Preferences dialog.
 pub fn open_settings(c: &mut Cpu) {
+    SETTINGS_QUIT.store(false, Ordering::SeqCst);
     SETTINGS_OPENING.store(true, Ordering::SeqCst);
     guest_call(c, Us(0x409bd0).at(), &[0, 0]);
     SETTINGS_OPENING.store(false, Ordering::SeqCst);
+    if SETTINGS_QUIT.swap(false, Ordering::SeqCst) && !any_open() {
+        guest_call(c, super::autosave::QUIT_MENU.at(), &[0, 0]);
+    }
 }
 
 /// Whether the modern Help prompt is open.
@@ -1574,6 +1599,61 @@ mod keyboard_focus_tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].wp, PREFERENCES_OK);
         assert_eq!(out[0].msg, WM_COMMAND);
+    }
+
+    #[test]
+    fn preferences_contains_restart_required_modern_ui_checkbox() {
+        let item = |id, class, rect| Item {
+            class, id, text: String::new(), style: WS_VISIBLE,
+            ex_style: 0, rect,
+        };
+        let mut template = Template {
+            style: 0, title: String::new(), rect: [0, 0, 280, 180], font: None,
+            items: vec![
+                item(1111, Class::Static, [8, 12, 80, 8]),
+                item(1023, Class::ComboBox, [8, 22, 100, 60]),
+                item(PREFERENCES_OK, Class::Button, [170, 160, 45, 14]),
+                item(PREFERENCES_CANCEL, Class::Button, [220, 160, 45, 14]),
+            ],
+        };
+        extend::adjust(PREFERENCES, &mut template);
+        let checkbox = template.items.iter().find(|i| i.id == extend::MODERN_UI).unwrap();
+        let ok = template.items.iter().find(|i| i.id == PREFERENCES_OK).unwrap();
+        assert!(checkbox.text.contains("restart"));
+        assert!(checkbox.rect[1] + checkbox.rect[3] <= ok.rect[1]);
+        assert!(checkbox.rect[1] + checkbox.rect[3] <= template.rect[3]);
+        let d = Dialog::new(0x00da_0100, PREFERENCES, 0x1234, &template);
+        let control = &d.controls[d.find(extend::MODERN_UI).unwrap()];
+        assert!(control.ours && control.interactive());
+        assert!(matches!(control.kind, Kind::Check { auto: true }));
+    }
+
+    #[test]
+    fn quit_from_settings_uses_preferences_ok_only_when_available() {
+        let button = Item {
+            class: Class::Button, id: PREFERENCES_OK, text: String::new(), style: WS_VISIBLE,
+            ex_style: 0, rect: [0, 0, 30, 14],
+        };
+        let template = Template {
+            style: 0, title: String::new(), rect: [0, 0, 100, 50], font: None,
+            items: vec![button],
+        };
+        let mut d = Dialog::new(0x00da_0100, 0, 0x1234, &template);
+        let mut out = Vec::new();
+        d.quit_from_settings(&mut out);
+        assert!(out.is_empty());
+        d.settings_tab = true;
+        d.quit_from_settings(&mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].wp, PREFERENCES_OK);
+        out.clear();
+        d.result = Some(1);
+        d.quit_from_settings(&mut out);
+        assert!(out.is_empty());
+        d.result = None;
+        d.controls[0].enabled = false;
+        d.quit_from_settings(&mut out);
+        assert!(out.is_empty());
     }
 
     #[test]

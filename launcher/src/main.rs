@@ -149,6 +149,7 @@ struct App {
     backup: usize,
     status: String,
     busy: bool,
+    launched: bool,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     ctx: egui::Context,
@@ -169,6 +170,7 @@ impl App {
             backup: 0,
             status: "Ready.".into(),
             busy: false,
+            launched: false,
             tx,
             rx,
             ctx: ctx.clone(),
@@ -728,7 +730,8 @@ impl eframe::App for App {
                     self.busy = false;
                 }
                 Msg::Launched => {
-                    // the game runs on its own: the launcher's work is done, so closing is not held back
+                    // The settings were saved before launch; do not overwrite changes made in-game.
+                    self.launched = true;
                     self.busy = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -744,7 +747,7 @@ impl eframe::App for App {
                 // the game starts or a tool runs: closing waits for it
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.status = "Please wait until this is done.".into();
-            } else {
+            } else if !self.launched {
                 let _ = self.settings.save(&launcher_dir());
             }
         }

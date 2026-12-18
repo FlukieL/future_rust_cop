@@ -1,4 +1,4 @@
-//! Opt-in alternative menu shell.
+//! Alternative menu shell.
 //!
 //! The game still owns the central menu and its input. This independent layer is a place
 //! for future native panels without modifying the game's menu or shipping its artwork.
@@ -47,20 +47,34 @@ static SECTION: AtomicU8 = AtomicU8::new(0);
 pub enum StatsPage {
     CrimeWar,
     PrecinctAssault,
+    Achievements,
+    General,
 }
 
 static STATS_PAGE: AtomicU8 = AtomicU8::new(0);
 
 pub fn stats_page() -> StatsPage {
-    if STATS_PAGE.load(Ordering::Relaxed) == 1 { StatsPage::PrecinctAssault } else { StatsPage::CrimeWar }
+    match STATS_PAGE.load(Ordering::Relaxed) {
+        1 => StatsPage::PrecinctAssault,
+        2 => StatsPage::Achievements,
+        3 => StatsPage::General,
+        _ => StatsPage::CrimeWar,
+    }
 }
 
 pub fn select_stats_page(page: StatsPage) {
-    STATS_PAGE.store((page == StatsPage::PrecinctAssault) as u8, Ordering::Relaxed);
+    STATS_PAGE.store(match page {
+        StatsPage::CrimeWar => 0,
+        StatsPage::PrecinctAssault => 1,
+        StatsPage::Achievements => 2,
+        StatsPage::General => 3,
+    }, Ordering::Relaxed);
 }
 
-pub const STATS_CRIME: (i32, i32, i32, i32) = (72, 58, 168, 26);
-pub const STATS_PRECINCT: (i32, i32, i32, i32) = (240, 58, 192, 26);
+pub const STATS_GENERAL: (i32, i32, i32, i32) = (72, 58, 110, 26);
+pub const STATS_CRIME: (i32, i32, i32, i32) = (182, 58, 110, 26);
+pub const STATS_PRECINCT: (i32, i32, i32, i32) = (292, 58, 145, 26);
+pub const STATS_ACHIEVEMENTS: (i32, i32, i32, i32) = (437, 58, 131, 26);
 pub const STATS_PREV: (i32, i32, i32, i32) = (400, 155, 70, 24);
 pub const STATS_NEXT: (i32, i32, i32, i32) = (488, 155, 70, 24);
 
@@ -72,12 +86,9 @@ pub fn stats_nav_at(x: i32, y: i32) -> Option<bool> {
 
 /// Subtab bounds in the original 640x480 frame.
 pub fn stats_page_at(x: i32, y: i32) -> Option<StatsPage> {
-    if !(58..84).contains(&y) { return None; }
-    match x {
-        72..=239 => Some(StatsPage::CrimeWar),
-        240..=431 => Some(StatsPage::PrecinctAssault),
-        _ => None,
-    }
+    [(STATS_GENERAL, StatsPage::General), (STATS_CRIME, StatsPage::CrimeWar), (STATS_PRECINCT, StatsPage::PrecinctAssault),
+     (STATS_ACHIEVEMENTS, StatsPage::Achievements)]
+        .into_iter().find_map(|(rect, page)| in_rect(rect, x, y).then_some(page))
 }
 
 /// 0 hidden, 1 Xbox, 2 PlayStation.
@@ -314,7 +325,14 @@ pub fn compose_scaled(source: &[u32], section: Section, sky_captain: bool, singl
         if let Some(progress) = progress {
             match section {
                 Section::Mission => draw_map_selection(&mut frame, progress),
-                Section::Stats => draw_stats(&mut frame, progress, page),
+                Section::Stats if matches!(page, StatsPage::CrimeWar | StatsPage::PrecinctAssault) => draw_stats(&mut frame, progress, page),
+                _ => {}
+            }
+        }
+        if section == Section::Stats {
+            match page {
+                StatsPage::Achievements => draw_achievements(&mut frame),
+                StatsPage::General => draw_general(&mut frame),
                 _ => {}
             }
         }
@@ -437,6 +455,102 @@ pub fn draw_map_selection(pixels: &mut [u32], progress: &Progress) {
     theme::text(pixels, 640, 480, (left as i32, top as i32, (right - left) as i32, 24), &label, 0x00e8f1ff, 13, true);
 }
 
+/// A framed panel in the central game-frame coordinate system.
+fn info_card(pixels: &mut [u32], rect: (usize, usize, usize, usize)) {
+    let (x, y, w, h) = rect;
+    for yy in y..y + h {
+        for xx in x..x + w {
+            pixels[yy * 640 + xx] = if yy == y || yy == y + h - 1 || xx == x || xx == x + w - 1 {
+                0x001b4766
+            } else {
+                0x00091427
+            };
+        }
+    }
+}
+
+fn achievement_status(index: usize, stats: Option<&super::achievements::Stats>, progress: Option<&super::progress_stats::Stats>) -> String {
+    let Some(s) = stats else { return "UNAVAILABLE".into() };
+    let unlocked = match index {
+        0 => s.live_again,
+        1 => s.first_assignment,
+        2 => s.campaign_veteran,
+        3 => s.precinct_challenger,
+        4 => s.precinct_commander,
+        5 => s.one_for_each_year,
+        _ => return "UNAVAILABLE".into(),
+    };
+    if unlocked { return "UNLOCKED".into(); }
+    match index {
+        0 => format!("{}/5", s.precinct_deaths.min(5)),
+        2 => progress.map_or_else(|| "UNAVAILABLE".into(), |p| {
+            format!("{}/8", (0..8).filter(|&i| p.difficulty_mask(i).is_some()).count())
+        }),
+        5 => format!("{}/2098", s.achievement_kills().min(2098)),
+        _ => "LOCKED".into(),
+    }
+}
+
+/// Draw achievement status from persistent, recorded progress.
+fn draw_achievements(pixels: &mut [u32]) {
+    if pixels.len() != 640 * 480 { return; }
+    info_card(pixels, (48, 54, 544, 366));
+    draw_stats_tabs(pixels, StatsPage::Achievements);
+    theme::text(pixels, 640, 480, (70, 95, 500, 24), "ACHIEVEMENTS", 0x00b4e8ff, 18, false);
+    let stats = super::achievements::snapshot();
+    let progress = stats.as_ref().map(|_| super::progress_stats::snapshot());
+    let rows = [
+        ("I LIVE AGAIN", "Die 5 times in Precinct Assault"),
+        ("FIRST ASSIGNMENT", "Complete a solo Crime War mission"),
+        ("CAMPAIGN VETERAN", "Record a win on each Crime War mission"),
+        ("PRECINCT CHALLENGER", "Win a solo Precinct Assault level"),
+        ("PRECINCT COMMANDER", "Win the final Precinct Assault level on a map"),
+        ("ONE FOR EACH YEAR", "Record 2098 credited kills"),
+    ];
+    for (index, (title, detail)) in rows.iter().enumerate() {
+        let y = 128 + index * 47;
+        info_card(pixels, (70, y, 500, 44));
+        theme::text(pixels, 640, 480, (82, y as i32 + 3, 350, 17), title, 0x00b4e8ff, 11, false);
+        theme::text(pixels, 640, 480, (82, y as i32 + 22, 465, 16), detail, 0x0092b4cc, 10, false);
+        let status = achievement_status(index, stats.as_ref(), progress.as_ref());
+        theme::text(pixels, 640, 480, (470, y as i32 + 3, 88, 17), &status, 0x009bdfff, 9, true);
+    }
+}
+
+fn draw_stats_tabs(pixels: &mut [u32], page: StatsPage) {
+    for (rect, label, selected) in [
+        (STATS_GENERAL, "GENERAL", page == StatsPage::General),
+        (STATS_CRIME, "CRIME WAR", page == StatsPage::CrimeWar),
+        (STATS_PRECINCT, "PRECINCT ASSAULT", page == StatsPage::PrecinctAssault),
+        (STATS_ACHIEVEMENTS, "ACHIEVEMENTS", page == StatsPage::Achievements),
+    ] {
+        theme::pill(pixels, 640, 480, (rect.0 + 2, rect.1 + 2, rect.2 - 4, rect.3 - 4), label, selected);
+    }
+}
+
+fn draw_general(pixels: &mut [u32]) {
+    info_card(pixels, (48, 54, 544, 366));
+    draw_stats_tabs(pixels, StatsPage::General);
+    theme::text(pixels, 640, 480, (70, 100, 500, 24), "GENERAL STATISTICS", 0x00b4e8ff, 18, false);
+    let stats = super::achievements::snapshot();
+    let value = |f: fn(&super::achievements::Stats) -> u64| {
+        stats.as_ref().map_or_else(|| "UNAVAILABLE".to_string(), |s| f(s).to_string())
+    };
+    let rows = [
+        ("PLAYER DEATHS", value(|s| s.deaths)),
+        ("PRECINCT ASSAULT DEATHS", value(|s| s.precinct_deaths)),
+        ("TRANSFORMATIONS", value(|s| s.transforms)),
+        ("ENEMY UNIT KILLS", value(|s| s.enemy_unit_kills)),
+        ("SKY CAPTAIN KILLS", value(|s| s.sky_captain_kills)),
+        ("DISTANCE (GAME UNITS)", value(|s| s.distance_fixed / 4096)),
+    ];
+    for (index, (label, value)) in rows.iter().enumerate() {
+        let y = 145 + index as i32 * 38;
+        theme::text(pixels, 640, 480, (75, y, 260, 20), label, 0x009bdfff, 11, false);
+        theme::text(pixels, 640, 480, (340, y, 210, 20), value, 0x00d7eaff, 12, false);
+    }
+}
+
 /// Draw the read-only recorded statistics into the central 640x480 frame.
 pub fn draw_stats(pixels: &mut [u32], progress: &Progress, page: StatsPage) {
     if pixels.len() != 640 * 480 {
@@ -454,16 +568,15 @@ pub fn draw_stats(pixels: &mut [u32], progress: &Progress, page: StatsPage) {
             };
         }
     }
+    info_card(pixels, (68, 138, 504, 54));
+    info_card(pixels, (68, 204, 244, 74));
+    info_card(pixels, (324, 204, 248, 74));
+    info_card(pixels, (68, 290, 504, 72));
     theme::pill(pixels, 640, 480, STATS_PREV, "< PREV", false);
     theme::pill(pixels, 640, 480, STATS_NEXT, "NEXT >", false);
     let heading = 0x00b4e8ff;
     let detail = 0x00d7eaff;
-    for (left, right, label, selected) in [
-        (72, 240, "CRIME WAR", page == StatsPage::CrimeWar),
-        (240, 432, "PRECINCT ASSAULT", page == StatsPage::PrecinctAssault),
-    ] {
-        theme::pill(pixels, 640, 480, (left as i32 + 2, 60, (right - left) as i32 - 4, 22), label, selected);
-    }
+    draw_stats_tabs(pixels, page);
     if page == StatsPage::PrecinctAssault {
         text(pixels, 72, 105, "PRECINCT ASSAULT", heading, 2);
         let map = progress.precinct_map.map_or_else(|| "UNKNOWN".to_string(), |m| (m + 1).to_string());
@@ -473,39 +586,71 @@ pub fn draw_stats(pixels: &mut [u32], progress: &Progress, page: StatsPage) {
             Some(10) => "COMPLETE".to_string(),
             _ => "UNKNOWN".to_string(),
         };
-        text(pixels, 72, 140, &format!("SELECTED MAP: {map}"), detail, 2);
-        text(pixels, 72, 170, &format!("SELECTED LEVEL: {selected}"), detail, 2);
-        text(pixels, 72, 200, &format!("HIGHEST UNLOCKED: {unlocked}"), detail, 2);
-        text(pixels, 72, 238, "RECORDED SOLO RESULTS FOR THIS MAP", heading, 1);
-        text(pixels, 72, 260, &format!("WINS: {}  LOSSES: {}", progress.precinct_wins, progress.precinct_losses), detail, 2);
+        for (x, width, label, value) in [
+            (80, 78, "MAP", map.as_str()),
+            (165, 72, "LEVEL", selected.as_str()),
+            (245, 142, "HIGHEST UNLOCKED", unlocked.as_str()),
+        ] {
+            theme::text(pixels, 640, 480, (x, 143, width, 11), label, heading, 10, false);
+            theme::text(pixels, 640, 480, (x, 162, width, 22), value, detail, 18, false);
+        }
+        text(pixels, 80, 213, "RECORDED WINS", heading, 1);
+        text(pixels, 80, 238, &progress.precinct_wins.to_string(), detail, 2);
+        text(pixels, 336, 213, "RECORDED LOSSES", heading, 1);
+        text(pixels, 336, 238, &progress.precinct_losses.to_string(), detail, 2);
         let labels = [(0, "PROFI"), (1, "NORMAL"), (2, "CODE 2"), (3, "CODE 3")];
         let names: Vec<&str> = labels.iter().filter_map(|&(bit, name)| (progress.precinct_difficulties & (1 << bit) != 0).then_some(name)).collect();
         let difficulties = if names.is_empty() { "UNKNOWN".to_string() } else { names.join(", ") };
-        text(pixels, 72, 310, "WIN DIFFICULTIES:", heading, 1);
-        text(pixels, 72, 330, &difficulties, detail, 1);
-        text(pixels, 72, 379, "SELECT A MODE TAB OR USE PREV / NEXT", heading, 1);
+        text(pixels, 80, 300, "RECORDED WIN DIFFICULTIES", heading, 1);
+        text(pixels, 80, 325, &difficulties, detail, 1);
+        text(pixels, 72, 379, "SOLO RESULTS FOR THE SELECTED MAP", heading, 1);
         return;
     }
     text(pixels, 72, 105, "CRIME WAR STATISTICS", heading, 2);
-    text(pixels, 72, 135, "RECORDED SOLO RESULTS", heading, 1);
     let mission = progress.crime_selected.map_or_else(|| "UNKNOWN".to_string(), |m| (m + 1).to_string());
-    text(pixels, 72, 161, &format!("SELECTED MISSION: {mission}"), detail, 2);
-    text(pixels, 72, 205, &format!("MISSION WINS:   {}", progress.mission_wins), detail, 2);
-    text(pixels, 72, 239, &format!("MISSION LOSSES: {}", progress.mission_losses), detail, 2);
-    text(pixels, 72, 283, "WIN DIFFICULTIES:", heading, 2);
+    text(pixels, 80, 143, "SELECTED MISSION", heading, 1);
+    text(pixels, 80, 162, &mission, detail, 2);
+    text(pixels, 80, 213, "MISSION WINS", heading, 1);
+    text(pixels, 80, 238, &progress.mission_wins.to_string(), detail, 2);
+    text(pixels, 336, 213, "MISSION LOSSES", heading, 1);
+    text(pixels, 336, 238, &progress.mission_losses.to_string(), detail, 2);
+    text(pixels, 80, 300, "RECORDED WIN DIFFICULTIES", heading, 1);
     let mask = progress.recorded_difficulties.unwrap_or(0);
     let labels = [(0, "PROFI"), (1, "NORMAL"), (2, "CODE 2"), (3, "CODE 3")];
     let names: Vec<&str> = labels.iter().filter_map(|&(bit, name)| (mask & (1 << bit) != 0).then_some(name)).collect();
     let difficulties = if names.is_empty() { "UNKNOWN".to_string() } else { names.join(", ") };
-    text(pixels, 72, 310, &difficulties, detail, 2);
-    text(pixels, 72, 355, &format!("TOTAL RECORDED WINS: {}", progress.recorded_wins), detail, 1);
-    text(pixels, 72, 379, "SELECT A MODE TAB OR USE PREV / NEXT", heading, 1);
+    text(pixels, 80, 325, &difficulties, detail, 1);
+    text(pixels, 72, 379, &format!("TOTAL RECORDED SOLO WINS: {}", progress.recorded_wins), heading, 1);
 }
 
-/// Whether the launcher enabled this preview (classic remains the default).
+fn preference_dir() -> std::io::Result<std::path::PathBuf> {
+    if let Some(dir) = crate::setup::app_folder() {
+        return Ok(dir);
+    }
+    let path = std::env::current_exe()?;
+    path.parent().map(std::path::Path::to_path_buf)
+        .ok_or_else(|| std::io::Error::other("executable directory unavailable"))
+}
+
+/// The saved preference for the next launch, shared with the launcher on desktop.
+pub fn saved_preference() -> bool {
+    preference_dir().ok()
+        .map(|dir| crate::launcher::Settings::load(&dir).alternative_menu)
+        .unwrap_or(true)
+}
+
+/// Save the preference for the next launch; the current interface does not change.
+pub fn save_preference(enabled: bool) -> std::io::Result<()> {
+    crate::launcher::set_alternative_menu(&preference_dir()?, enabled)
+}
+
+/// Whether the modern menu was enabled at startup.
 pub fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("FCOP_ALT_MENU").is_ok_and(|v| v == "1"))
+    *ENABLED.get_or_init(|| match std::env::var("FCOP_ALT_MENU") {
+        Ok(value) => value == "1",
+        Err(_) => saved_preference(),
+    })
 }
 
 /// Read-only view of the game's menu progress. It is deliberately independent of the
@@ -712,8 +857,8 @@ mod tests {
     #[test]
     fn tabs_and_sections_expose_expected_controls() {
         assert_eq!(tab_at(0, 0), Some(Section::Mission));
-        assert_eq!(tab_at(106, 25), Some(Section::Loadout));
-        assert_eq!(tab_at(426, 25), Some(Section::Stats));
+        assert_eq!(tab_at(110, 25), Some(Section::Loadout));
+        assert_eq!(tab_at(450, 25), Some(Section::Stats));
         assert_eq!(tab_at(639, 25), Some(Section::Classic));
         assert_eq!(tab_at(640, 0), None);
         assert_eq!(tab_at(0, 26), None);
@@ -727,6 +872,40 @@ mod tests {
         assert!(!visible(Section::Loadout, false, 484, 303));
         assert!(visible(Section::Classic, false, 100, 400));
         assert!(visible(Section::Classic, false, 484, 303));
+    }
+
+    #[test]
+    fn achievements_is_a_read_only_tab_and_renders_without_progress() {
+        let source = vec![0x00123456; 640 * 480];
+        for (index, section) in Section::ALL.into_iter().enumerate() {
+            let left = index * 640 / Section::ALL.len();
+            let right = (index + 1) * 640 / Section::ALL.len();
+            assert_eq!(tab_at(left as i32, 0), Some(section));
+            assert_eq!(tab_at(right as i32 - 1, 25), Some(section));
+        }
+        assert_eq!(source_point(Section::Stats, false, false, 320, 240), None);
+        assert_eq!(stats_page_at(STATS_ACHIEVEMENTS.0, STATS_ACHIEVEMENTS.1), Some(StatsPage::Achievements));
+        let frame = compose_scaled(&source, Section::Stats, false, false, None, StatsPage::Achievements).unwrap();
+        let scale = RENDER_SCALE as usize;
+        assert_eq!(frame.len(), 640 * 480 * scale * scale);
+        assert_ne!(frame[(55 * scale) * 640 * scale + 49 * scale], 0x00123456);
+    }
+
+    #[test]
+    fn achievement_status_shows_recorded_progress() {
+        let mut stats = super::super::achievements::Stats::default();
+        stats.precinct_deaths = 3;
+        stats.enemy_kills = 50;
+        stats.enemy_unit_kills = 7;
+        let progress: super::super::progress_stats::Stats = serde_json::from_str(
+            r#"{"version":1,"crime_war_difficulties":[1,2,0,0,0,0,0,0],"recorded_wins":2}"#
+        ).unwrap();
+        assert_eq!(achievement_status(0, Some(&stats), Some(&progress)), "3/5");
+        assert_eq!(achievement_status(2, Some(&stats), Some(&progress)), "2/8");
+        assert_eq!(achievement_status(5, Some(&stats), Some(&progress)), "57/2098");
+        stats.live_again = true;
+        assert_eq!(achievement_status(0, Some(&stats), Some(&progress)), "UNLOCKED");
+        assert_eq!(achievement_status(0, None, None), "UNAVAILABLE");
     }
 
     #[test]
@@ -925,9 +1104,11 @@ mod tests {
         let mut precinct = compose_with_hint(&source, Section::Stats, false, false, 0).unwrap();
         draw_stats(&mut precinct, &progress, StatsPage::PrecinctAssault);
         assert_ne!(unknown, precinct);
-        assert_eq!(stats_page_at(72, 58), Some(StatsPage::CrimeWar));
-        assert_eq!(stats_page_at(240, 83), Some(StatsPage::PrecinctAssault));
-        assert_eq!(stats_page_at(432, 83), None);
+        assert_eq!(stats_page_at(72, 58), Some(StatsPage::General));
+        assert_eq!(stats_page_at(240, 83), Some(StatsPage::CrimeWar));
+        assert_eq!(stats_page_at(432, 83), Some(StatsPage::PrecinctAssault));
+        assert_eq!(stats_page_at(437, 83), Some(StatsPage::Achievements));
+        assert_eq!(stats_page_at(568, 83), None);
         assert_eq!(stats_page_at(240, 84), None);
     }
 

@@ -437,7 +437,11 @@ pub fn actor_destroy(c: &mut Cpu) {
     let actor = m.rd32(sp + 4);
     let show = m.rd8(sp + 8) != 0;
     let was_dead = m.rd32(actor + 0x24) & DEAD != 0;
+    let crime_war_kill = super::achievements::crime_war_kill_candidate(actor, was_dead);
     call_original(c, DESTROY.at());
+    if crime_war_kill && c.r[crate::rt::EAX] != 0 {
+        super::achievements::record_crime_war_unit_kill();
+    }
     let kind = m.rd8(actor + KIND);
     if was_dead || !show || m.rd8(actor + DEATH_EFFECT) == 0 || PROJECTILES.contains(&kind) {
         return;

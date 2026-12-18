@@ -770,6 +770,18 @@ fn parse_wave(p: u32, n: u32) -> Option<Voice> {
     Some(Voice { data, bytes, fmt, freq: 0, pos: 0.0, playing: true, looping: false, volume: 0, pan: 0, primary: false, refs: 1 })
 }
 
+/// Play the WAVE resource used by the game's mode-switch sound.
+pub fn achievement_sound() {
+    let id = mem().rd16(Us(0x4875e8).at() + 6 * 4) as u32;
+    if let Some(voice) = resource(ResId::Name("WAVE"), ResId::from_guest(id))
+        .and_then(|(p, n)| parse_wave(p, n))
+    {
+        mixer().wave = Some(voice);
+    } else {
+        log!("achievements: mode-switch sound resource {id:#x} unavailable");
+    }
+}
+
 /// PlaySoundA(sound, module, flags): a WAVE resource, a file or a sound in memory.
 fn play_sound(c: &mut Cpu) -> u32 {
     let (s, flags) = (arg(c, 0), arg(c, 2));

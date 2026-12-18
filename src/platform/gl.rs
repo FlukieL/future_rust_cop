@@ -48,6 +48,7 @@ pub struct Gl {
     raw_frame: Option<Vec<u32>>,
     /// FCOP_STATS' display (`stats.rs`), made at its first picture
     stats: Option<glow::Texture>,
+    toast: Option<(glow::Texture, &'static str)>,
     /// the touch controls' picture (`touchpad.rs`), made at their first picture
     touch: Option<glow::Texture>,
     video: glow::Texture,
@@ -265,7 +266,7 @@ impl Gl {
         upload(&gl, frame, &vec![0; 640 * 480], 640, 480);
         let overlay = texture(&gl, true);
         let video = texture(&gl, true);
-        let g = Gl { gl, surface: Some(surface), context, config, blit, vao, frame, overlay, has_overlay: false, menu_shell: None, menu_shell_active: false, menu_progress: None, menu_section: None, menu_stats_page: super::alternative_menu::StatsPage::CrimeWar, menu_hint: 0, menu_quit_focus: false, menu_help_focus: false, raw_frame: None, stats: None, touch: None, video, video_size: None, shown: (frame, 640, 480, true, 1.0), vsync };
+        let g = Gl { gl, surface: Some(surface), context, config, blit, vao, frame, overlay, has_overlay: false, menu_shell: None, menu_shell_active: false, menu_progress: None, menu_section: None, menu_stats_page: super::alternative_menu::StatsPage::CrimeWar, menu_hint: 0, menu_quit_focus: false, menu_help_focus: false, raw_frame: None, stats: None, toast: None, touch: None, video, video_size: None, shown: (frame, 640, 480, true, 1.0), vsync };
         (win, g)
     }
 
@@ -310,10 +311,14 @@ impl Gl {
         let single_player = progress.as_ref().is_some_and(|p| p.single_player);
         let old_single_player = self.menu_progress.as_ref().is_some_and(|p| p.single_player);
         let hint = if active { super::alternative_menu::hint() } else { 0 };
-        let page = match progress.as_ref().map(|p| p.mode) {
-            Some(super::alternative_menu::Mode::CrimeWar) => super::alternative_menu::StatsPage::CrimeWar,
-            Some(super::alternative_menu::Mode::PrecinctAssault) => super::alternative_menu::StatsPage::PrecinctAssault,
-            _ => super::alternative_menu::stats_page(),
+        let page = if matches!(super::alternative_menu::stats_page(), super::alternative_menu::StatsPage::Achievements | super::alternative_menu::StatsPage::General) {
+            super::alternative_menu::stats_page()
+        } else {
+            match progress.as_ref().map(|p| p.mode) {
+                Some(super::alternative_menu::Mode::CrimeWar) => super::alternative_menu::StatsPage::CrimeWar,
+                Some(super::alternative_menu::Mode::PrecinctAssault) => super::alternative_menu::StatsPage::PrecinctAssault,
+                _ => super::alternative_menu::stats_page(),
+            }
         };
         let progress_changed = self.menu_progress.as_ref() != progress.as_ref();
         let content_changed = (section == Some(super::alternative_menu::Section::Mission) && progress_changed)
@@ -507,6 +512,9 @@ impl Gl {
             }
             gl.color_mask(true, true, true, true);
         }
+        if let Some((name, elapsed)) = super::achievements::toast() {
+            Self::draw_toast(gl, self.blit, self.vao, &mut self.toast, name, elapsed, w, h);
+        }
         let out = shot.then(|| {
             // Include the independent shell in preview screenshots; otherwise capture the
             // original picture area as before.
@@ -550,6 +558,39 @@ impl Gl {
             unsafe { self.gl.finish() };
         }
         out
+    }
+
+    /// Draw an achievement toast independently from the dialog overlay.
+    fn draw_toast(gl: &glow::Context, blit: glow::Program, vao: glow::VertexArray, toast: &mut Option<(glow::Texture, &'static str)>, name: &'static str, elapsed: f32, w: u32, h: u32) {
+        let (tex, old_name) = toast.get_or_insert_with(|| (texture(gl, true), ""));
+        if *old_name != name {
+            upload(gl, *tex, &super::achievements::toast_pixels(name), 480, 108);
+            *old_name = name;
+        }
+        let scale = (h as f32 / 1080.0).min(w as f32 / 520.0);
+        let (tw, th) = (480.0 * scale, 108.0 * scale);
+        let visibility = (elapsed / 0.35).min((4.0 - elapsed) / 0.35).clamp(0.0, 1.0);
+        let right = w as f32 - 16.0 * scale + (1.0 - visibility) * (tw + 16.0 * scale);
+        let (x0, x1) = (2.0 * (right - tw) / w as f32 - 1.0, 2.0 * right / w as f32 - 1.0);
+        let (y0, y1) = (1.0 - 2.0 * (16.0 * scale + th) / h as f32, 1.0 - 2.0 * 16.0 * scale / h as f32);
+        unsafe {
+            gl.color_mask(true, true, true, false);
+            gl.use_program(Some(blit));
+            gl.bind_vertex_array(Some(vao));
+            gl.active_texture(glow::TEXTURE0);
+            let u = |n: &'static str| uniform(gl, blit, n);
+            gl.uniform_4_f32(u("rect").as_ref(), x0, y0, x1, y1);
+            gl.uniform_1_i32(u("tex").as_ref(), 0);
+            gl.uniform_1_i32(u("words").as_ref(), 1);
+            gl.uniform_1_i32(u("flip").as_ref(), 0);
+            gl.uniform_1_f32(u("gamma").as_ref(), 1.0);
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            gl.bind_texture(glow::TEXTURE_2D, Some(*tex));
+            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            gl.disable(glow::BLEND);
+            gl.color_mask(true, true, true, true);
+        }
     }
 
     /// The touch controls over the whole window (their picture is half its size).

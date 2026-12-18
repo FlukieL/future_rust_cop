@@ -961,6 +961,16 @@ impl ApplicationHandler for App {
                 };
                 let down = state == ElementState::Pressed;
                 if down && self.gl.as_ref().is_some_and(Gl::menu_interactive)
+                    && super::dialog::settings_preferences_active()
+                    && self.shell_pos().is_some_and(|(sx, sy)| super::alternative_menu::quit_at(super::alternative_menu::section(), sx, sy))
+                {
+                    self.menu_consumed[b as usize] = true;
+                    if b == 0 {
+                        self.push(Input::QuitMenu);
+                    }
+                    return;
+                }
+                if down && self.gl.as_ref().is_some_and(Gl::menu_interactive)
                     && super::dialog::settings_preferences_active() && self.cursor_in_frame()
                 {
                     let (x, y) = self.frame_pos();
@@ -1029,11 +1039,17 @@ impl ApplicationHandler for App {
                         if let Some(page) = super::alternative_menu::stats_page_at(x, y) {
                             self.menu_consumed[b as usize] = true;
                             if b == 0 {
-                                self.push(Input::StatsMode(page == super::alternative_menu::StatsPage::CrimeWar));
+                                if matches!(page, super::alternative_menu::StatsPage::Achievements | super::alternative_menu::StatsPage::General) {
+                                    super::alternative_menu::select_stats_page(page);
+                                    self.push(Input::MenuSound);
+                                } else {
+                                    self.push(Input::StatsMode(page == super::alternative_menu::StatsPage::CrimeWar));
+                                }
                             }
                             return;
                         }
-                        if let Some(forward) = super::alternative_menu::stats_nav_at(x, y) {
+                        if matches!(super::alternative_menu::stats_page(), super::alternative_menu::StatsPage::CrimeWar | super::alternative_menu::StatsPage::PrecinctAssault)
+                            && let Some(forward) = super::alternative_menu::stats_nav_at(x, y) {
                             self.menu_consumed[b as usize] = true;
                             if b == 0 {
                                 super::menupad::select_adjacent_map(&mut self.input, forward);

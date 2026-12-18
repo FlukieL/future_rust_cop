@@ -27,7 +27,7 @@ const TEXTURES: &str = "Textures";
 /// the PlayStation version's menu music (`ps1`)
 pub const PS1: &str = "PS1";
 /// what stays in the game folder: the game's files and ours
-const GAME_FILES: [&str; 14] = ["FCopLAPD.exe", "febmp.bin", "missions", "registry.txt", "controls.txt", "gamepad.txt", "gamepad-secondary.txt", "save.cfg", "autosave.cfg", "autosave.tmp", COMPILED, SAVESTATE, crate::platform::progress_stats::FILE, crate::platform::progress_stats::TEMP];
+const GAME_FILES: [&str; 16] = ["FCopLAPD.exe", "febmp.bin", "missions", "registry.txt", "controls.txt", "gamepad.txt", "gamepad-secondary.txt", "save.cfg", "autosave.cfg", "autosave.tmp", COMPILED, SAVESTATE, crate::platform::progress_stats::FILE, crate::platform::progress_stats::TEMP, crate::platform::achievements::FILE, crate::platform::achievements::TEMP];
 /// our savestate (`platform::savestate`)
 pub const SAVESTATE: &str = "savestate.bin";
 /// the game's compiled code, kept for the next start (`jit::compile_cached`)
@@ -592,6 +592,24 @@ fn writable(dir: &Path) {
                 writable(&p);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+
+    #[test]
+    fn startup_cleanup_preserves_achievement_and_progress_data() {
+        let dir = std::env::temp_dir().join(format!("fcop-cleanup-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        for name in [crate::platform::achievements::FILE, crate::platform::achievements::TEMP,
+                     crate::platform::progress_stats::FILE, crate::platform::progress_stats::TEMP, "discard.me"] {
+            std::fs::write(dir.join(name), b"test").unwrap();
+        }
+        assert_eq!(others(&dir, &GAME_FILES), vec![dir.join("discard.me")]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
