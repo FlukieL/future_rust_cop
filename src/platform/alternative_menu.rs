@@ -6,10 +6,10 @@
 
 use super::dialog::font::{FIRST, GLYPHS};
 #[path = "alternative_menu_theme.rs"]
-mod theme;
+pub(super) mod theme;
 use crate::ver::Us;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 pub const WIDTH: u32 = 960;
 pub const HEIGHT: u32 = 540;
@@ -130,6 +130,42 @@ const DIFFICULTY_DEST: (i32, i32, i32, i32) = (56, 278, 98, 26);
 const DIFFICULTY_2_SOURCE: (i32, i32, i32, i32) = (328, 451, 98, 26);
 const DIFFICULTY_2_MASK: (i32, i32, i32, i32) = (320, 448, 106, 32);
 const DIFFICULTY_2_DEST: (i32, i32, i32, i32) = (56, 350, 98, 26);
+
+/// Navigation identity in game-frame coordinates; the pill itself lives in the shell.
+pub const QUIT: (i32, i32, i32, i32) = (652, 452, 80, 24);
+pub const QUIT_SHELL: (i32, i32, i32, i32) = (850, 500, 100, 26);
+pub const HELP: (i32, i32, i32, i32) = (652, 419, 80, 24);
+pub const HELP_SHELL: (i32, i32, i32, i32) = (850, 466, 100, 26);
+static QUIT_FOCUS: AtomicBool = AtomicBool::new(false);
+static HELP_FOCUS: AtomicBool = AtomicBool::new(false);
+
+pub fn set_help_focus(focused: bool) {
+    HELP_FOCUS.store(focused, Ordering::Relaxed);
+}
+
+pub fn help_focus() -> bool {
+    HELP_FOCUS.load(Ordering::Relaxed) || super::dialog::help_open()
+}
+
+pub fn set_quit_focus(focused: bool) {
+    QUIT_FOCUS.store(focused, Ordering::Relaxed);
+}
+
+fn quit_selected(pad_focus: bool, confirmation_open: bool) -> bool {
+    pad_focus || confirmation_open
+}
+
+pub fn quit_focus() -> bool {
+    quit_selected(QUIT_FOCUS.load(Ordering::Relaxed), super::dialog::quit_confirmation_open())
+}
+
+pub fn quit_at(section: Section, x: i32, y: i32) -> bool {
+    section != Section::Classic && in_rect(QUIT_SHELL, x, y)
+}
+
+pub fn help_at(section: Section, x: i32, y: i32) -> bool {
+    section != Section::Classic && in_rect(HELP_SHELL, x, y)
+}
 
 /// Stable controller identities for the virtual buttons.
 pub const MAP_PREV: (i32, i32, i32, i32) = (30, 410, 76, 24);
@@ -649,6 +685,10 @@ fn background_for_section(progress: &Progress, current_section: Section) -> Vec<
         let selected = progress.precinct_selected.map_or_else(|| "LV ?".to_string(), |n| format!("LV {}", n + 1));
         canvas.text(858, top + 64, &format!("{} {}", map, selected), 0x00537c9e);
     }
+    if current_section != Section::Classic {
+        theme::pill(&mut canvas.pixels, WIDTH as usize, HEIGHT as usize, HELP_SHELL, "HELP", help_focus());
+        theme::pill(&mut canvas.pixels, WIDTH as usize, HEIGHT as usize, QUIT_SHELL, "QUIT", quit_focus());
+    }
     canvas.pixels
 }
 
@@ -906,6 +946,42 @@ mod tests {
         let mut with_nav = compose_with_hint(&source, Section::Stats, false, false, 0).unwrap();
         draw_stats(&mut with_nav, &progress, StatsPage::CrimeWar);
         assert_ne!(with_nav[(STATS_PREV.1 + 12) as usize * 640 + STATS_PREV.0 as usize + 2], 0x000a192f);
+    }
+
+    #[test]
+    fn help_button_is_above_quit_and_uses_shell_hit_bounds() {
+        assert!(HELP_SHELL.1 + HELP_SHELL.3 <= QUIT_SHELL.1);
+        assert!(HELP_SHELL.0 >= 840 && HELP_SHELL.0 + HELP_SHELL.2 <= WIDTH as i32);
+        for section in Section::ALL {
+            assert_eq!(help_at(section, HELP_SHELL.0, HELP_SHELL.1), section != Section::Classic);
+            assert_eq!(help_at(section, HELP_SHELL.0 + HELP_SHELL.2 - 1, HELP_SHELL.1 + HELP_SHELL.3 - 1), section != Section::Classic);
+            assert!(!help_at(section, HELP_SHELL.0, HELP_SHELL.1 + HELP_SHELL.3));
+        }
+    }
+
+    #[test]
+    fn quit_pill_stays_selected_for_focus_or_confirmation() {
+        assert!(!quit_selected(false, false));
+        assert!(quit_selected(true, false));
+        assert!(quit_selected(false, true));
+        assert!(quit_selected(true, true));
+    }
+
+    #[test]
+    fn quit_pill_is_in_the_bottom_right_of_every_view_but_classic() {
+        assert!(QUIT_SHELL.0 >= 840 && QUIT_SHELL.0 + QUIT_SHELL.2 <= WIDTH as i32);
+        assert!(QUIT_SHELL.1 + QUIT_SHELL.3 <= HEIGHT as i32);
+        for section in Section::ALL {
+            let hit = quit_at(section, QUIT_SHELL.0, QUIT_SHELL.1)
+                && quit_at(section, QUIT_SHELL.0 + QUIT_SHELL.2 - 1, QUIT_SHELL.1 + QUIT_SHELL.3 - 1);
+            assert_eq!(hit, section != Section::Classic);
+            assert!(!quit_at(section, QUIT_SHELL.0 - 1, QUIT_SHELL.1));
+        }
+        let progress = Progress::decode(&[0; 19]).unwrap();
+        let with = background_for_section(&progress, Section::Loadout);
+        let classic = background_for_section(&progress, Section::Classic);
+        let at = (QUIT_SHELL.1 as usize + 13) * WIDTH as usize + QUIT_SHELL.0 as usize + 4;
+        assert_ne!(with[at], classic[at]);
     }
 
     #[test]

@@ -43,6 +43,8 @@ pub struct Gl {
     menu_section: Option<super::alternative_menu::Section>,
     menu_stats_page: super::alternative_menu::StatsPage,
     menu_hint: u8,
+    menu_quit_focus: bool,
+    menu_help_focus: bool,
     raw_frame: Option<Vec<u32>>,
     /// FCOP_STATS' display (`stats.rs`), made at its first picture
     stats: Option<glow::Texture>,
@@ -263,7 +265,7 @@ impl Gl {
         upload(&gl, frame, &vec![0; 640 * 480], 640, 480);
         let overlay = texture(&gl, true);
         let video = texture(&gl, true);
-        let g = Gl { gl, surface: Some(surface), context, config, blit, vao, frame, overlay, has_overlay: false, menu_shell: None, menu_shell_active: false, menu_progress: None, menu_section: None, menu_stats_page: super::alternative_menu::StatsPage::CrimeWar, menu_hint: 0, raw_frame: None, stats: None, touch: None, video, video_size: None, shown: (frame, 640, 480, true, 1.0), vsync };
+        let g = Gl { gl, surface: Some(surface), context, config, blit, vao, frame, overlay, has_overlay: false, menu_shell: None, menu_shell_active: false, menu_progress: None, menu_section: None, menu_stats_page: super::alternative_menu::StatsPage::CrimeWar, menu_hint: 0, menu_quit_focus: false, menu_help_focus: false, raw_frame: None, stats: None, touch: None, video, video_size: None, shown: (frame, 640, 480, true, 1.0), vsync };
         (win, g)
     }
 
@@ -337,7 +339,11 @@ impl Gl {
             changed = true;
         }
         if let Some(progress) = progress {
-            if section_changed || self.menu_progress.as_ref() != Some(&progress) {
+            let quit_focus = super::alternative_menu::quit_focus();
+            let help_focus = super::alternative_menu::help_focus();
+            if section_changed || self.menu_progress.as_ref() != Some(&progress) || self.menu_quit_focus != quit_focus || self.menu_help_focus != help_focus {
+                self.menu_quit_focus = quit_focus;
+                self.menu_help_focus = help_focus;
                 let t = *self.menu_shell.get_or_insert_with(|| texture(&self.gl, true));
                 let pixels = super::alternative_menu::background_scaled(&progress);
                 let scale = super::alternative_menu::RENDER_SCALE;
@@ -418,14 +424,23 @@ impl Gl {
         let stats = stats.then(super::stats::pixels);
         let gl = &self.gl;
         let (tex, fw, fh, words, gamma) = self.shown;
-        let (ox, oy, s) = super::window::fit(fw, fh, w, h);
+        let pause_backdrop = self.video_size.is_none() && super::dialog::pause_backdrop();
+        let (ox, oy, s) = if self.menu_shell_active && self.video_size.is_none() && words && fw == 640 && fh == 480 {
+            super::window::menu_frame_fit(w, h)
+        } else {
+            super::window::fit(fw, fh, w, h)
+        };
         let (x0, y0) = (ox / w as f64 * 2.0 - 1.0, 1.0 - oy / h as f64 * 2.0);
         let (x1, y1) = (x0 + fw as f64 * s / w as f64 * 2.0, y0 - fh as f64 * s / h as f64 * 2.0);
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             gl.viewport(0, 0, w as i32, h as i32);
             gl.disable(glow::SCISSOR_TEST);
-            gl.clear_color(0.0, 0.0, 0.0, 1.0);
+            if pause_backdrop {
+                gl.clear_color(6.0 / 255.0, 14.0 / 255.0, 32.0 / 255.0, 1.0);
+            } else {
+                gl.clear_color(0.0, 0.0, 0.0, 1.0);
+            }
             gl.clear(glow::COLOR_BUFFER_BIT);
             // the window stays opaque: 2D frames' 0RGB words have alpha 0, and a compositor that
             // blends windows by their alpha (Wayland) showed what is behind through the menu
@@ -435,7 +450,7 @@ impl Gl {
             gl.active_texture(glow::TEXTURE0);
             let u = |n: &'static str| uniform(gl, self.blit, n);
             // Background stays outside the game's unchanged 4:3 frame and input coordinates.
-            if self.menu_shell_active && self.video_size.is_none() && words && fw == 640 && fh == 480 {
+            if !pause_backdrop && self.menu_shell_active && self.video_size.is_none() && words && fw == 640 && fh == 480 {
                 if let Some(shell) = self.menu_shell {
                     let (sx, sy, scale) = super::window::fit(super::alternative_menu::WIDTH, super::alternative_menu::HEIGHT, w, h);
                     let left = sx / w as f64 * 2.0 - 1.0;
@@ -452,15 +467,17 @@ impl Gl {
                     gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
                 }
             }
-            gl.uniform_4_f32(u("rect").as_ref(), x0 as f32, y1 as f32, x1 as f32, y0 as f32);
-            gl.uniform_1_i32(u("tex").as_ref(), 0);
-            gl.disable(glow::BLEND);
-            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-            gl.uniform_1_i32(u("words").as_ref(), words as i32);
-            // rendered scenes have their first row at the bottom, uploaded frames at the top
-            gl.uniform_1_i32(u("flip").as_ref(), !words as i32);
-            gl.uniform_1_f32(u("gamma").as_ref(), gamma);
-            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            if !pause_backdrop {
+                gl.uniform_4_f32(u("rect").as_ref(), x0 as f32, y1 as f32, x1 as f32, y0 as f32);
+                gl.uniform_1_i32(u("tex").as_ref(), 0);
+                gl.disable(glow::BLEND);
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                gl.uniform_1_i32(u("words").as_ref(), words as i32);
+                // rendered scenes have their first row at the bottom, uploaded frames at the top
+                gl.uniform_1_i32(u("flip").as_ref(), !words as i32);
+                gl.uniform_1_f32(u("gamma").as_ref(), gamma);
+                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            }
             // dialogs stay 4:3 over a wide picture
             let (sx, sw) = super::window::overlay_span(fw, fh);
             let (ox0, ox1) = (x0 + (x1 - x0) * sx as f64 / fw as f64, x0 + (x1 - x0) * (sx + sw) as f64 / fw as f64);

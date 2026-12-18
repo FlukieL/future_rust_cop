@@ -1,6 +1,6 @@
 [package]
 name = "fcop-android"
-version = "0.19.0"
+version = "0.20.0"
 edition = "2024"
 description = "fcop as an Android app (NativeActivity): tools/android-apk.sh builds the APK"
 license = "MIT"

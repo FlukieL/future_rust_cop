@@ -70,7 +70,7 @@ fn blend(dst: u32, src: u32, alpha: u8) -> u32 {
     let mix = |shift: u32| -> u32 {
         (((src >> shift) & 255u32) * a + ((dst >> shift) & 255u32) * (255 - a) + 127) / 255
     };
-    (mix(16) << 16) | (mix(8) << 8) | mix(0)
+    (dst & 0xff00_0000) | (mix(16) << 16) | (mix(8) << 8) | mix(0)
 }
 
 fn make_glyph(ch: char, size: u16) -> GlyphMask {
@@ -175,7 +175,8 @@ pub fn pill(pixels: &mut [u32], width: usize, height: usize, rect: (i32, i32, i3
             } else {
                 0x00061240
             };
-            pixels[py as usize * width + px as usize] = colour;
+            let pixel = &mut pixels[py as usize * width + px as usize];
+            *pixel = (*pixel & 0xff00_0000) | colour;
         }
     }
     text(pixels, width, height, (x + 4, y + 2, w - 8, h - 4), label, 0x00e8f1ff, (h as u16 / 2).max(8), true);

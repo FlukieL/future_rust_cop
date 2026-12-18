@@ -194,6 +194,10 @@ fn poll(wait: Duration) {
             Input::Tutorial => s.queue.push_back(m(0xBFC1, 0, 0)),
             Input::MenuSound => s.queue.push_back(m(0xBFC2, 0, 0)),
             Input::StatsMode(crime) => s.queue.push_back(m(0xBFC3, crime as u32, 0)),
+            Input::QuitMenu => s.queue.push_back(m(0xBFC4, 0, 0)),
+            Input::HelpMenu => s.queue.push_back(m(0xBFC5, 0, 0)),
+            Input::Preferences => s.queue.push_back(m(0xBFC6, 0, 0)),
+            Input::SettingsTab(section) => s.queue.push_back(m(0xBFC7, section as u32, 0)),
             Input::Close => s.queue.push_back(m(WM_CLOSE, 0, 0)),
             // The game pauses itself when it is deactivated (WM_ACTIVATEAPP 0), as Windows 98
             // games did; here it keeps running in the background. Keys held when the window
@@ -311,6 +315,32 @@ fn controller_mouse_button(m: &Msg, hooks: &[u32]) -> Option<u32> {
 
 /// What DispatchMessageA does with a message.
 pub fn dispatch(c: &mut Cpu, m: &Msg) -> u32 {
+    if matches!(m.msg, 0xBFC5 | 0xBFC6) {
+        if super::alternative_menu::enabled()
+            && mem().rd8(Us(0x499a9c).at()) != 0
+            && mem().rd32(Us(0x511fb8).at()) == 0
+            && !super::dialog::any_open()
+        {
+            if m.msg == 0xBFC5 {
+                guest_call(c, super::dialog::HELP.at(), &[0, 0]);
+            } else {
+                super::dialog::open_settings(c);
+            }
+        }
+        return 0;
+    }
+    if m.msg == 0xBFC4 {
+        // The game's own Quit button: its callback asks "Do You Really Want To Quit?" and
+        // sets the menu result to 5 on Yes (`autosave::quit_menu` hooks it).
+        if super::alternative_menu::enabled()
+            && mem().rd8(Us(0x499a9c).at()) != 0
+            && mem().rd32(Us(0x511fb8).at()) == 0
+            && !super::dialog::any_open()
+        {
+            guest_call(c, super::autosave::QUIT_MENU.at(), &[0, 0]);
+        }
+        return 0;
+    }
     if m.msg == 0xBFC3 {
         if super::alternative_menu::enabled()
             && super::alternative_menu::section() == super::alternative_menu::Section::Stats

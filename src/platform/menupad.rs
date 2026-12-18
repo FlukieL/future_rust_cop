@@ -272,6 +272,8 @@ pub fn mouse_moved() {
     s.came = None;
     s.pad_last = false;
     super::alternative_menu::set_hint(None);
+    super::alternative_menu::set_quit_focus(false);
+    super::alternative_menu::set_help_focus(false);
 }
 
 /// Whether the pad was used after the mouse (a dialog opened then starts with the pad's frame).
@@ -297,7 +299,8 @@ pub struct Step {
 pub fn step(input: &mut VecDeque<Input>) -> Step {
     let main_menu = mem().rd8(MENU_UP.at()) != 0 && mem().rd32(Us(0x511fb8).at()) == 0;
     let sectioned = main_menu && !video_playing() && !dialog::any_open() && super::alternative_menu::enabled();
-    let (pad, sony) = super::dinput::menu_state(if sectioned { 0x7fff } else { 0 });
+    let settings_tab = dialog::settings_preferences_active();
+    let (pad, sony) = super::dinput::menu_state(if sectioned { 0x7fff } else if settings_tab { (1 << 6) | (1 << 7) } else { 0 });
     let (buttons, stick) = (pad.buttons, [pad.stick[0], pad.stick[1]]);
     let mut s = STATE.lock().unwrap();
     let pressed = buttons & !s.buttons;
@@ -327,6 +330,22 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
     }
     let now = Instant::now();
     if dialog::any_open() {
+        if settings_tab {
+            let direction = if pressed & (1 << 6) != 0 {
+                Some(false)
+            } else if pressed & (1 << 7) != 0 {
+                Some(true)
+            } else {
+                None
+            };
+            if let Some(forward) = direction {
+                let sections = super::alternative_menu::Section::ALL;
+                let index = super::alternative_menu::Section::Settings as usize;
+                input.push_back(Input::SettingsTab(sections[(index + if forward { 1 } else { sections.len() - 1 }) % sections.len()]));
+            }
+        }
+        super::alternative_menu::set_quit_focus(false);
+        super::alternative_menu::set_help_focus(false);
         // the overlay is the dialogs' now (cleared when the last one closes); they take the
         // pad's input in their modal loop
         s.drawn = None;
@@ -355,9 +374,15 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
         if pressed & (1 << 6) != 0 {
             super::alternative_menu::cycle(false);
             input.push_back(Input::MenuSound);
+            if super::alternative_menu::section() == super::alternative_menu::Section::Settings {
+                input.push_back(Input::Preferences);
+            }
         } else if pressed & (1 << 7) != 0 {
             super::alternative_menu::cycle(true);
             input.push_back(Input::MenuSound);
+            if super::alternative_menu::section() == super::alternative_menu::Section::Settings {
+                input.push_back(Input::Preferences);
+            }
         }
     }
     let mut items = if video || m.rd8(MENU_UP.at()) == 0 {
@@ -384,10 +409,17 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
                 super::alternative_menu::STATS_NEXT,
             ]);
         }
+        if section != super::alternative_menu::Section::Classic {
+            items.push(super::alternative_menu::HELP);
+            items.push(super::alternative_menu::QUIT);
+        }
     }
     let display = |r: Rect| {
         if sectioned {
             let section = super::alternative_menu::section();
+            if (r == super::alternative_menu::QUIT || r == super::alternative_menu::HELP) && section != super::alternative_menu::Section::Classic {
+                return r;
+            }
             if section == super::alternative_menu::Section::Mission
                 && (r == super::alternative_menu::MAP_PREV || r == super::alternative_menu::MAP_NEXT) {
                 let mode = super::alternative_menu::progress().map_or(super::alternative_menu::Mode::Unknown, |p| p.mode);
@@ -424,14 +456,18 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
                         || super::alternative_menu::section() == super::alternative_menu::Section::Stats) {
                     input.push_back(Input::MenuSound);
                 }
+                if sectioned && s.focus != Some(r) && r == super::alternative_menu::QUIT
+                    && super::alternative_menu::section() != super::alternative_menu::Section::Stats {
+                    input.push_back(Input::MenuSound);
+                }
                 s.came = s.focus.map(|f| (f, d));
                 let (x, y) = centre(&r);
                 if trace() {
                     log!("menu pad: {d:?} from {from:?} to {x},{y} ({} items)", items.len());
                 }
-                if !sectioned || (super::alternative_menu::section() != super::alternative_menu::Section::Stats
+                if r != super::alternative_menu::QUIT && r != super::alternative_menu::HELP && (!sectioned || (super::alternative_menu::section() != super::alternative_menu::Section::Stats
                     && (super::alternative_menu::section() != super::alternative_menu::Section::Mission
-                        || (r != super::alternative_menu::MAP_PREV && r != super::alternative_menu::MAP_NEXT && r != super::alternative_menu::TUTORIAL))) {
+                        || (r != super::alternative_menu::MAP_PREV && r != super::alternative_menu::MAP_NEXT && r != super::alternative_menu::TUTORIAL)))) {
                     input.push_back(Input::Move(x, y));
                 }
                 s.focus = Some(r);
@@ -449,7 +485,13 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
                     s.focus = Some(r);
                 }
             }
-            if sectioned && super::alternative_menu::section() == super::alternative_menu::Section::Stats {
+            if sectioned && s.focus == Some(super::alternative_menu::HELP) {
+                input.push_back(Input::MenuSound);
+                input.push_back(Input::HelpMenu);
+            } else if sectioned && s.focus == Some(super::alternative_menu::QUIT) {
+                input.push_back(Input::MenuSound);
+                input.push_back(Input::QuitMenu);
+            } else if sectioned && super::alternative_menu::section() == super::alternative_menu::Section::Stats {
                 match s.focus {
                     Some(r) if r == super::alternative_menu::STATS_CRIME => input.push_back(Input::StatsMode(true)),
                     Some(r) if r == super::alternative_menu::STATS_PRECINCT => input.push_back(Input::StatsMode(false)),
@@ -473,12 +515,16 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
         s.dir = None;
         s.came = None;
     }
+    super::alternative_menu::set_quit_focus(sectioned && s.focus == Some(super::alternative_menu::QUIT));
+    super::alternative_menu::set_help_focus(sectioned && s.focus == Some(super::alternative_menu::HELP));
     let drawn = if sectioned {
         let progress = super::alternative_menu::progress();
         let sky_captain = progress.as_ref().is_some_and(|p| p.sky_captain);
         let single_player = progress.as_ref().is_some_and(|p| p.single_player);
         s.focus.and_then(|r| {
-            if super::alternative_menu::section() == super::alternative_menu::Section::Stats {
+            if r == super::alternative_menu::QUIT || r == super::alternative_menu::HELP {
+                None
+            } else if super::alternative_menu::section() == super::alternative_menu::Section::Stats {
                 Some(r)
             } else if super::alternative_menu::section() == super::alternative_menu::Section::Mission
                 && (r == super::alternative_menu::MAP_PREV || r == super::alternative_menu::MAP_NEXT) {

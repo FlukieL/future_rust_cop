@@ -17,6 +17,7 @@ use super::{Import, ResId, arg, cstr, guest_call, log, mem, put_cstr, resource};
 use crate::rt::{call_original, Cpu, ESP};
 use crate::ver::Us;
 use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use template::{Class, Item, Template};
 
@@ -44,6 +45,13 @@ const WS_GROUP: u32 = 0x0002_0000;
 const WS_CAPTION: u32 = 0x00c0_0000;
 const SS_NOTIFY: u32 = 0x100;
 const ERR: u32 = 0xffff_ffff;
+/// Internal marker for the modern presentation of the game's quit message box.
+const MODERN_QUIT: u32 = 0xffff_fffe;
+const MODERN_HELP: u32 = 0xffff_fffd;
+const PREFERENCES: u32 = 101;
+const PREFERENCES_OK: u32 = 1001;
+const PREFERENCES_CANCEL: u32 = 1002;
+static SETTINGS_OPENING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug)]
 pub enum Kind {
@@ -95,6 +103,13 @@ pub struct Dialog {
     pub focus: Option<usize>,
     pub pressed: Option<usize>,
     pub hot: Option<usize>,
+    /// True only for Preferences opened by the modern Settings tab.
+    settings_tab: bool,
+    switch_to: Option<super::alternative_menu::Section>,
+    /// A menu sound requested while handling input; played after releasing the stack lock.
+    sound_pending: bool,
+    /// when the dialog opened (the pause bar's intro animation)
+    opened: std::time::Instant,
     /// the control chosen by gamepad (`pad_input`), framed; None once the mouse moves
     pub pad: Option<usize>,
     /// A went down on `pad` (it acts when A goes up)
@@ -269,6 +284,10 @@ impl Dialog {
             pad_came: None,
             pressed: None,
             hot: None,
+            settings_tab: false,
+            switch_to: None,
+            sound_pending: false,
+            opened: std::time::Instant::now(),
             drag: None,
             then: None,
         }
@@ -304,6 +323,49 @@ impl Dialog {
         Notify { dialog: self.hwnd, msg: WM_COMMAND, wp: c.id & 0xffff | code << 16, lp: c.hwnd }
     }
 
+    fn configure_settings_tab(&mut self) {
+        if self.settings_tab {
+            if let Some(cancel) = self.control(PREFERENCES_CANCEL) {
+                cancel.visible = false;
+            }
+        }
+    }
+
+    /// Request a tab change through the game's normal Preferences OK action.
+    fn switch_settings_tab(&mut self, section: super::alternative_menu::Section, out: &mut Vec<Notify>) {
+        if !self.settings_tab || section == super::alternative_menu::Section::Settings || self.result.is_some() {
+            return;
+        }
+        if let Some(k) = self.find(PREFERENCES_OK).filter(|&k| self.controls[k].interactive()) {
+            self.switch_to = Some(section);
+            self.click(k, out);
+        }
+    }
+
+    fn themed_menu(&self) -> bool {
+        matches!(self.template, MODERN_QUIT | MODERN_HELP)
+    }
+
+    /// The pause bar of the modern UI sounds like the main menu.
+    fn pause_menu(&self) -> bool {
+        self.template == 166 && super::alternative_menu::enabled()
+    }
+
+    fn menu_sound(&mut self) {
+        if self.themed_menu() || self.pause_menu() {
+            self.sound_pending = true;
+        }
+    }
+
+    /// How far the pause bar's intro animation is, 0.0 to 1.0 (1.0: done or none).
+    pub fn intro(&self) -> f32 {
+        const MS: f32 = 320.0;
+        if !self.pause_menu() {
+            return 1.0;
+        }
+        (self.opened.elapsed().as_secs_f32() * 1000.0 / MS).min(1.0)
+    }
+
     /// Activate a control as a click does.
     fn click(&mut self, k: usize, out: &mut Vec<Notify>) {
         let style = self.controls[k].style;
@@ -323,6 +385,7 @@ impl Dialog {
             Kind::Push { .. } | Kind::Check { .. } | Kind::Radio { .. } | Kind::Static => {}
             _ => return,
         }
+        self.menu_sound();
         let c = &self.controls[k];
         if self.proc_ == 0 {
             // a message box or one of our own dialogs: a push button ends it (OK saves ours
@@ -338,7 +401,8 @@ impl Dialog {
             let id = c.id;
             self.then = extend::command(self, id);
         } else {
-            if matches!(c.kind, Kind::Push { .. }) && c.text.trim().eq_ignore_ascii_case("ok") {
+            if matches!(c.kind, Kind::Push { .. }) && (c.text.trim().eq_ignore_ascii_case("ok")
+                || (self.template == PREFERENCES && c.id == PREFERENCES_OK)) {
                 extend::ok(self);
             }
             out.push(self.command(k, 0));
@@ -393,6 +457,9 @@ impl Dialog {
             None if backwards => stops.len() - 1,
             None => 0,
         };
+        if self.focus != Some(stops[next]) {
+            self.menu_sound();
+        }
         self.focus = Some(stops[next]);
         self.pad = None;
         self.hot = self.focus;
@@ -491,16 +558,20 @@ impl Dialog {
                 }
             }
             0x100 => match m.wp {
-                0x09 if draw::modern_preview() => {
+                0x09 if draw::modern_preview() || self.themed_menu() => {
                     self.focus_next(user32::key_down(0x10));
                 }
-                0x20 if draw::modern_preview() => {
+                0x20 if draw::modern_preview() || self.themed_menu() => {
                     if let Some(k) = self.focus.filter(|&k| self.controls[k].interactive() && matches!(self.controls[k].kind, Kind::Push { .. } | Kind::Check { .. } | Kind::Radio { .. })) {
                         self.click(k, out);
                     }
                 }
                 0x1b => {
-                    if let Some(k) = self.button(false) {
+                    if self.settings_tab {
+                        if let Some(k) = self.find(PREFERENCES_OK).filter(|&k| self.controls[k].interactive()) {
+                            self.click(k, out);
+                        }
+                    } else if let Some(k) = self.button(false) {
                         self.click(k, out);
                     } else if self.proc_ == 0 {
                         self.result = Some(2);
@@ -509,7 +580,9 @@ impl Dialog {
                     }
                 }
                 0x0d => {
-                    if let Some(k) = self.button(true) {
+                    if self.themed_menu() && self.focus.is_some_and(|k| self.controls[k].interactive() && matches!(self.controls[k].kind, Kind::Push { .. })) {
+                        self.click(self.focus.unwrap(), out);
+                    } else if let Some(k) = self.button(true) {
                         self.click(k, out);
                     } else if self.proc_ == 0 {
                         self.result = self.controls.iter().find(|c| matches!(c.kind, Kind::Push { .. })).map(|c| c.id);
@@ -674,6 +747,9 @@ impl Dialog {
                 let cur = usable.iter().position(|&i| i == k);
                 let came = self.pad_came.and_then(|(i, way)| Some((usable.iter().position(|&u| u == i)?, way)));
                 if let Some(n) = super::menupad::nearest(&rects, cur, came, (0, 0), d) {
+                    if usable[n] != k {
+                        self.menu_sound();
+                    }
                     self.pad_came = Some((k, d));
                     self.pad = Some(usable[n]);
                     self.hot = self.pad;
@@ -949,7 +1025,17 @@ fn deliver(c: &mut Cpu, out: Vec<Notify>) {
 fn redraw() {
     let mut s = stack();
     s.dirty = false;
-    let img = if s.dialogs.is_empty() { None } else { Some((draw::render(&s.dialogs), OV_W as u32, OV_H as u32)) };
+    let img = if s.dialogs.is_empty() {
+        None
+    } else if s.dialogs.len() == 1 && s.dialogs[0].themed_menu() {
+        let scale = super::alternative_menu::RENDER_SCALE;
+        Some((draw::render_quit_scaled(&s.dialogs[0]), OV_W as u32 * scale, OV_H as u32 * scale))
+    } else if draw::modern_dialogs(&s.dialogs) {
+        let scale = super::alternative_menu::RENDER_SCALE;
+        Some((draw::render_scaled(&s.dialogs), OV_W as u32 * scale, OV_H as u32 * scale))
+    } else {
+        Some((draw::render(&s.dialogs), OV_W as u32, OV_H as u32))
+    };
     drop(s);
     super::window::set_overlay(img);
 }
@@ -963,6 +1049,7 @@ fn run(c: &mut Cpu, mut d: Dialog, param: u32) -> u32 {
     let hwnd = d.hwnd;
     let first = d.controls.first().map_or(0, |c| c.hwnd);
     let proc_ = d.proc_;
+    d.settings_tab = d.template == PREFERENCES && SETTINGS_OPENING.swap(false, Ordering::SeqCst);
     d.focus = d.controls.iter().position(|c| c.interactive());
     stack().dialogs.push(d);
     if proc_ != 0 {
@@ -973,6 +1060,7 @@ fn run(c: &mut Cpu, mut d: Dialog, param: u32) -> u32 {
     let by_pad = super::menupad::pad_last();
     if let Some(d) = stack().dialogs.iter_mut().find(|d| d.hwnd == hwnd) {
         extend::init(d);
+        d.configure_settings_tab();
         if by_pad {
             d.pad_start();
         }
@@ -980,9 +1068,12 @@ fn run(c: &mut Cpu, mut d: Dialog, param: u32) -> u32 {
     redraw();
     let mut phase = draw::caret_phase();
     loop {
-        let done = stack().dialogs.iter().find(|d| d.hwnd == hwnd).and_then(|d| d.result);
-        if let Some(r) = done {
+        let done = stack().dialogs.iter().find(|d| d.hwnd == hwnd).and_then(|d| d.result.map(|r| (r, d.switch_to)));
+        if let Some((r, destination)) = done {
             stack().dialogs.retain(|d| d.hwnd != hwnd);
+            if let Some(destination) = destination {
+                super::alternative_menu::select(destination);
+            }
             redraw();
             return r;
         }
@@ -1020,18 +1111,45 @@ fn run(c: &mut Cpu, mut d: Dialog, param: u32) -> u32 {
         let mut wait = Duration::from_millis(10);
         while let Some(m) = user32::next_message(c, wait) {
             wait = Duration::ZERO;
-            if is_input(m.msg) {
+            if m.msg == 0xBFC7 {
                 let mut out = Vec::new();
-                if let Some(top) = stack().dialogs.last_mut() {
+                if let Some(section) = super::alternative_menu::Section::ALL.get(m.wp as usize).copied() {
+                    if let Some(top) = stack().dialogs.last_mut() {
+                        top.switch_settings_tab(section, &mut out);
+                    }
+                }
+                deliver(c, out);
+                // An OK handler can reject the changes and leave Preferences open.
+                // Do not switch tabs later if that happens.
+                if let Some(d) = stack().dialogs.iter_mut().find(|d| d.hwnd == hwnd) {
+                    if d.result.is_none() {
+                        d.switch_to = None;
+                    }
+                }
+            } else if is_input(m.msg) {
+                let mut out = Vec::new();
+                let sound = if let Some(top) = stack().dialogs.last_mut() {
                     top.input(&m, &mut out);
+                    std::mem::take(&mut top.sound_pending)
+                } else {
+                    false
+                };
+                if sound {
+                    guest_call(c, Us(0x409cf0).at(), &[0]);
                 }
                 stack().dirty = true;
                 deliver(c, out);
             } else if m.msg == user32::WM_CLOSE && m.hwnd == user32::main_window() {
                 // the window's close button: like Esc in the dialog
                 let mut out = Vec::new();
-                if let Some(top) = stack().dialogs.last_mut() {
+                let sound = if let Some(top) = stack().dialogs.last_mut() {
                     top.input(&Msg { hwnd: m.hwnd, msg: 0x100, wp: 0x1b, lp: 0 }, &mut out);
+                    std::mem::take(&mut top.sound_pending)
+                } else {
+                    false
+                };
+                if sound {
+                    guest_call(c, Us(0x409cf0).at(), &[0]);
                 }
                 deliver(c, out);
             } else {
@@ -1046,9 +1164,15 @@ fn run(c: &mut Cpu, mut d: Dialog, param: u32) -> u32 {
         let pad = super::menupad::dialog_events();
         if !pad.is_empty() {
             let mut out = Vec::new();
-            if let Some(top) = stack().dialogs.last_mut() {
-                for e in pad {
+            for e in pad {
+                let sound = if let Some(top) = stack().dialogs.last_mut() {
                     top.pad_input(e, &mut out);
+                    std::mem::take(&mut top.sound_pending)
+                } else {
+                    false
+                };
+                if sound {
+                    guest_call(c, Us(0x409cf0).at(), &[0]);
                 }
             }
             stack().dirty = true;
@@ -1064,6 +1188,10 @@ fn run(c: &mut Cpu, mut d: Dialog, param: u32) -> u32 {
                     s.dirty = true;
                 }
             }
+        }
+        // the pause bar's intro animation draws until it is done
+        if stack().dialogs.iter().any(|d| d.intro() < 1.0) {
+            stack().dirty = true;
         }
         if stack().dirty {
             redraw();
@@ -1129,6 +1257,49 @@ pub fn pad_captured() {
 /// Whether the topmost dialog shows a control chosen by gamepad.
 pub fn pad_shown() -> bool {
     stack().dialogs.last().is_some_and(|d| d.pad.is_some())
+}
+
+/// Whether Settings-opened Preferences is the topmost dialog.
+pub fn settings_preferences_active() -> bool {
+    stack().dialogs.last().is_some_and(|d| d.settings_tab && d.result.is_none())
+}
+
+/// Run the game's menu Settings callback and mark only its Preferences dialog.
+pub fn open_settings(c: &mut Cpu) {
+    SETTINGS_OPENING.store(true, Ordering::SeqCst);
+    guest_call(c, Us(0x409bd0).at(), &[0, 0]);
+    SETTINGS_OPENING.store(false, Ordering::SeqCst);
+}
+
+/// Whether the modern Help prompt is open.
+pub fn help_open() -> bool {
+    is_open(MODERN_HELP)
+}
+
+/// Whether the modern main-menu Quit confirmation is open.
+pub fn quit_confirmation_open() -> bool {
+    is_open(MODERN_QUIT)
+}
+
+/// Whether the pause bar is in a dialog stack, including beneath a submenu.
+fn has_pause(dialogs: &[Dialog]) -> bool {
+    dialogs.iter().any(|d| d.template == 166)
+}
+
+/// Whether the modern pause bar (including any open submenu) is visible.
+pub fn modern_pause_open() -> bool {
+    let s = stack();
+    has_pause(&s.dialogs) && draw::modern_dialogs(&s.dialogs)
+}
+
+/// The blue pause backdrop is wanted: the modern pause bar is open, or the game has just
+/// paused (state 8) and its own purple pause picture would show before the bar opens.
+pub fn pause_backdrop() -> bool {
+    if !super::alternative_menu::enabled() {
+        return false;
+    }
+    let paused = mem().rd32(Us(0x511fb8).at()) == 8;
+    (paused && (!any_open() || modern_pause_open())) || modern_pause_open()
 }
 
 /// Whether any dialog is open.
@@ -1200,7 +1371,9 @@ pub fn help_choices(c: &mut Cpu) -> u32 {
             button(2, "Cancel", 61),
         ],
     };
-    show(c, 0, t, 0, 0)
+    let modern = super::alternative_menu::enabled()
+        && super::alternative_menu::section() != super::alternative_menu::Section::Classic;
+    show(c, if modern { MODERN_HELP } else { 0 }, t, 0, 0)
 }
 
 /// The game's menu Help callback (plays the mode's rules video when its second argument is 0).
@@ -1332,8 +1505,12 @@ fn message_box(c: &mut Cpu) -> u32 {
         return buttons[0].1;
     }
     // lay it out in dialog units like a template: text lines, then a row of buttons
+    let modern_quit = arg(c, 1) == Us(0x488c14).at()
+        && super::alternative_menu::enabled()
+        && super::alternative_menu::section() != super::alternative_menu::Section::Classic;
     let lines: Vec<&str> = text.lines().collect();
-    let width = lines.iter().map(|l| draw::text_width(l) * 2 / 3 + 1).max().unwrap_or(0).max(buttons.len() as i32 * 56) + 20;
+    let width = (lines.iter().map(|l| draw::text_width(l) * 2 / 3 + 1).max().unwrap_or(0).max(buttons.len() as i32 * 56) + 20)
+        .max(if modern_quit { 240 } else { 0 });
     let th = lines.len() as i32 * 9;
     let mut items: Vec<Item> = lines
         .iter()
@@ -1342,15 +1519,87 @@ fn message_box(c: &mut Cpu) -> u32 {
         .collect();
     let bx = (width - buttons.len() as i32 * 56 + 6) / 2;
     for (k, &(t, id)) in buttons.iter().enumerate() {
-        items.push(Item { class: Class::Button, id, text: t.into(), style: WS_VISIBLE | (k == 0) as u32, ex_style: 0, rect: [bx + 56 * k as i32, th + 18, 50, 14] });
+        items.push(Item { class: Class::Button, id, text: t.into(), style: WS_VISIBLE | (k == 0) as u32 | if modern_quit { 0x0001_0000 } else { 0 }, ex_style: 0, rect: [bx + 56 * k as i32, th + 18, 50, 14] });
     }
     let t = Template { style: if title.is_empty() { 0 } else { WS_CAPTION }, title, rect: [0, 0, width, th + 40], font: None, items };
-    show(c, 0, t, 0, 0)
+    show(c, if modern_quit { MODERN_QUIT } else { 0 }, t, 0, 0)
 }
 
 #[cfg(test)]
 mod keyboard_focus_tests {
     use super::*;
+
+    #[test]
+    fn pause_backdrop_tracks_pause_including_submenus() {
+        let t = Template { style: 0, title: String::new(), rect: [0, 0, 100, 50], font: None, items: vec![] };
+        let pause = Dialog::new(0x00da_0100, 166, 0, &t);
+        let submenu = Dialog::new(0x00da_0200, 101, 0, &t);
+        assert!(!has_pause(&[]));
+        assert!(!has_pause(std::slice::from_ref(&submenu)));
+        assert!(has_pause(std::slice::from_ref(&pause)));
+        assert!(has_pause(&[pause, submenu]));
+    }
+
+    #[test]
+    fn settings_tab_hides_cancel_and_queues_game_ok_for_tab_change() {
+        use crate::platform::alternative_menu::Section;
+        let button = |id, text: &str| Item {
+            class: Class::Button, id, text: text.into(), style: WS_VISIBLE,
+            ex_style: 0, rect: [0, 0, 30, 14],
+        };
+        let template = Template {
+            style: 0, title: String::new(), rect: [0, 0, 100, 50], font: None,
+            items: vec![button(PREFERENCES_OK, "OK"), button(PREFERENCES_CANCEL, "Cancel")],
+        };
+        let mut normal = Dialog::new(0x00da_0100, PREFERENCES, 0x1234, &template);
+        normal.configure_settings_tab();
+        let mut out = Vec::new();
+        normal.switch_settings_tab(Section::Mission, &mut out);
+        assert!(normal.controls[1].visible);
+        assert!(out.is_empty());
+        assert_eq!(normal.switch_to, None);
+
+        let mut settings = Dialog::new(0x00da_0200, PREFERENCES, 0x1234, &template);
+        settings.settings_tab = true;
+        settings.configure_settings_tab();
+        assert!(!settings.controls[1].visible);
+        settings.switch_settings_tab(Section::Settings, &mut out);
+        assert!(out.is_empty());
+        // An empty text avoids invoking the real preferences persistence in this unit test.
+        settings.controls[0].text.clear();
+        // Use a dummy non-Preferences template to exercise the outgoing command without guest state.
+        settings.template = 0;
+        settings.switch_settings_tab(Section::Mission, &mut out);
+        assert_eq!(settings.switch_to, Some(Section::Mission));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].wp, PREFERENCES_OK);
+        assert_eq!(out[0].msg, WM_COMMAND);
+    }
+
+    #[test]
+    fn themed_prompts_request_sounds_for_navigation_and_activation() {
+        let button = |id, x| Item {
+            class: Class::Button, id, text: id.to_string(),
+            style: WS_VISIBLE | 0x0001_0000, ex_style: 0, rect: [x, 10, 30, 14],
+        };
+        let t = Template {
+            style: 0, title: String::new(), rect: [0, 0, 100, 50], font: None,
+            items: vec![button(10, 10), button(11, 55)],
+        };
+        for template in [MODERN_QUIT, MODERN_HELP, 0] {
+            let mut d = Dialog::new(0x00da_0100, template, 0, &t);
+            let themed = template != 0;
+            d.focus_next(false);
+            assert_eq!(std::mem::take(&mut d.sound_pending), themed);
+            d.pad_start();
+            d.pad_input(PadEvent::Dir((1, 0)), &mut Vec::new());
+            assert_eq!(d.pad, Some(1));
+            assert_eq!(std::mem::take(&mut d.sound_pending), themed);
+            d.click(1, &mut Vec::new());
+            assert_eq!(d.result, Some(11));
+            assert_eq!(std::mem::take(&mut d.sound_pending), themed);
+        }
+    }
 
     #[test]
     fn tab_focus_wraps_and_skips_hidden_disabled_and_non_tab_controls() {

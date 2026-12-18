@@ -24,6 +24,7 @@ struct Canvas {
     px: Vec<u32>,
     /// x0 y0 x1 y1: drawing stays inside
     clip: [i32; 4],
+    modern: bool,
 }
 
 impl Canvas {
@@ -106,6 +107,12 @@ impl Canvas {
 
     /// Text placed in a rectangle: `align` 0 left, 1 centred, 2 right; vertically centred.
     fn label(&mut self, r: [i32; 4], s: &str, c: u32, align: u8) {
+        if self.modern && align != 2 {
+            let r = [r[0].max(self.clip[0]), r[1].max(self.clip[1]), r[2].min(self.clip[2]), r[3].min(self.clip[3])];
+            crate::platform::alternative_menu::theme::text(&mut self.px, OV_W as usize, OV_H as usize,
+                (r[0], r[1], r[2] - r[0], r[3] - r[1]), s, c, 10, align == 1);
+            return;
+        }
         let w = text_width(s);
         let x = match align {
             1 => (r[0] + r[2] - w) / 2,
@@ -202,13 +209,10 @@ fn control(cv: &mut Canvas, d: &Dialog, k: usize, modern: bool) {
                 FACE
             };
             if modern {
-                let bottom = if d.pressed == Some(k) && hot { 0xff15_407c }
-                    else if hot { 0xff19_5087 } else { 0xff0b_1c42 };
-                cv.gradient(inset(r, 1), face, bottom);
-                cv.frame(r, if hot { 0xff74_deff } else { 0xff35_6199 });
-                if hot || *default {
-                    cv.fill([r[0] + 1, r[3] - 2, r[2] - 1, r[3] - 1], 0xff48_d5ec);
-                }
+                crate::platform::alternative_menu::theme::pill(&mut cv.px, OV_W as usize, OV_H as usize,
+                    (r[0], r[1], r[2] - r[0], r[3] - r[1]), &text,
+                    hot || d.pad == Some(k));
+                return;
             } else {
                 cv.fill(inset(r, 1), face);
                 cv.frame(r, if *default || hot { EDGE_HI } else { EDGE });
@@ -240,7 +244,11 @@ fn control(cv: &mut Canvas, d: &Dialog, k: usize, modern: bool) {
             if !text.is_empty() {
                 let w = text_width(&text);
                 cv.fill([r[0] + 6, r[1], r[0] + 10 + w, r[1] + 9], 0xff0a_1440);
-                cv.text(r[0] + 8, r[1], &text, fg, r);
+                if modern {
+                    cv.label([r[0] + 8, r[1], r[2] - 4, r[1] + 9], &text, fg, 0);
+                } else {
+                    cv.text(r[0] + 8, r[1], &text, fg, r);
+                }
             }
         }
         Kind::Static => {
@@ -337,14 +345,14 @@ fn rows(cv: &mut Canvas, r: [i32; 4], items: &[(String, u32)], sel: i32, top: i3
     }
 }
 
-fn dialog(cv: &mut Canvas, d: &Dialog, above: bool, modern: bool) {
+fn dialog(cv: &mut Canvas, d: &Dialog, above: bool, modern: bool, with_dropdowns: bool) {
     let r = d.rect;
     // Keep the original geometry and hit-testing; only the opt-in presentation changes.
     if modern {
         cv.fill([r[0] + 4, r[1] + 5, r[2] + 4, r[3] + 5], 0x9000_0000);
-        cv.gradient(r, 0xfc12_244e, 0xfc05_0c24);
-        cv.frame(r, 0xff40_86b8);
-        cv.fill([r[0] + 1, r[1] + 1, r[2] - 1, r[1] + 3], 0xff47_d9ed);
+        cv.gradient(r, 0xff0a_192f, 0xff09_1427);
+        cv.frame(r, 0xff14_2d4a);
+        cv.fill([r[0] + 1, r[1] + 1, r[2] - 1, r[1] + 3], 0xff0b_9bd0);
     } else {
         // a dialog over another one hides it completely
         cv.fill(r, if above { PANEL | 0xff00_0000 } else { PANEL });
@@ -353,7 +361,7 @@ fn dialog(cv: &mut Canvas, d: &Dialog, above: bool, modern: bool) {
     }
     if d.caption {
         let bar = [r[0] + 2, r[1] + 2, r[2] - 2, r[1] + 14];
-        cv.fill(bar, CAPTION);
+        cv.fill(bar, if modern { 0xff09_1427 } else { CAPTION });
         cv.label([bar[0] + 4, bar[1], bar[2], bar[3]], &d.title, TEXT, 0);
     }
     for k in 0..d.controls.len() {
@@ -378,8 +386,17 @@ fn dialog(cv: &mut Canvas, d: &Dialog, above: bool, modern: bool) {
             cv.frame(inset(f, -1), PAD);
         }
     }
-    // open combo lists go over everything
+    if with_dropdowns {
+        dropdowns(cv, d);
+    }
+}
+
+/// Open combo lists go over all other controls.
+fn dropdowns(cv: &mut Canvas, d: &Dialog) {
     for c in &d.controls {
+        if !c.visible {
+            continue;
+        }
         if let (Some(lr), Kind::Combo { items, sel, top, .. }) = (c.drop_rect(), &c.kind) {
             cv.fill(lr, 0xff05_0a28);
             cv.frame(lr, EDGE_HI);
@@ -391,15 +408,125 @@ fn dialog(cv: &mut Canvas, d: &Dialog, above: bool, modern: bool) {
 pub(super) fn modern_preview() -> bool {
     static MODERN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *MODERN.get_or_init(|| std::env::var("FCOP_MODERN_UI").is_ok_and(|value| value == "1"))
+        || (crate::platform::alternative_menu::enabled()
+            && crate::platform::alternative_menu::section() != crate::platform::alternative_menu::Section::Classic)
+}
+
+/// Draw the game's quit confirmation with the same typeface and pills as the menu.
+/// Hit targets remain in the original overlay coordinate system.
+pub fn render_quit_scaled(d: &Dialog) -> Vec<u32> {
+    use crate::platform::alternative_menu::theme;
+    let scale = theme::RENDER_SCALE;
+    let pixels = theme::render_scaled(OV_W as usize, OV_H as usize, || {
+        let mut cv = Canvas { px: vec![0; (OV_W * OV_H) as usize], clip: [0, 0, OV_W, OV_H], modern: false };
+        let r = d.rect;
+        cv.fill([r[0] + 4, r[1] + 5, r[2] + 4, r[3] + 5], 0x9000_0000);
+        cv.fill(r, 0xff09_1427);
+        cv.frame(r, 0xff14_2d4a);
+        cv.fill([r[0] + 1, r[1] + 1, r[2] - 1, r[1] + 3], 0xff0b_9bd0);
+        if d.caption {
+            theme::text(&mut cv.px, OV_W as usize, OV_H as usize,
+                (r[0] + 8, r[1] + 3, r[2] - r[0] - 16, 11), &d.title, 0x009b_dfff, 10, false);
+        }
+        for (k, c) in d.controls.iter().enumerate().filter(|(_, c)| c.visible) {
+            let r = c.rect;
+            let rect = (r[0], r[1], r[2] - r[0], r[3] - r[1]);
+            match c.kind {
+                Kind::Push { .. } => theme::pill(&mut cv.px, OV_W as usize, OV_H as usize, rect,
+                    &plain(&c.text), d.hot == Some(k) || d.pad == Some(k)),
+                Kind::Static => theme::text(&mut cv.px, OV_W as usize, OV_H as usize, rect,
+                    &plain(&c.text), 0x00e8_f1ff, 12, true),
+                _ => {}
+            }
+        }
+        cv.px
+    });
+    // The theme draws 0RGB pixels; the panel is opaque in the ARGB overlay.
+    let mut pixels = pixels;
+    let r = d.rect;
+    for y in (r[1].max(0) as usize * scale)..(r[3].min(OV_H) as usize * scale) {
+        for x in (r[0].max(0) as usize * scale)..(r[2].min(OV_W) as usize * scale) {
+            pixels[y * OV_W as usize * scale + x] |= 0xff00_0000;
+        }
+    }
+    pixels
+}
+
+pub(super) fn modern_dialogs(dialogs: &[Dialog]) -> bool {
+    modern_preview() || (crate::platform::alternative_menu::enabled()
+        && dialogs.iter().any(|d| d.template == 166))
 }
 
 /// All open dialogs, the topmost last, as ARGB pixels of OV_W x OV_H.
 pub fn render(dialogs: &[Dialog]) -> Vec<u32> {
-    let mut cv = Canvas { px: vec![0; (OV_W * OV_H) as usize], clip: [0, 0, OV_W, OV_H] };
+    let modern = modern_dialogs(dialogs);
+    let mut cv = Canvas { px: vec![0; (OV_W * OV_H) as usize], clip: [0, 0, OV_W, OV_H], modern };
     for (k, d) in dialogs.iter().enumerate() {
-        dialog(&mut cv, d, k > 0, modern_preview());
+        dialog(&mut cv, d, k > 0, modern, true);
     }
     cv.px
+}
+
+/// The pause bar's intro: the layer slides up and fades in as `t` goes from 0 to 1.
+fn intro_layer(layer: Vec<u32>, t: f32, scale: usize) -> Vec<u32> {
+    let e = 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3);
+    let stride = OV_W as usize * scale;
+    let shift = ((1.0 - e) * 30.0 * scale as f32) as usize;
+    let mut out = vec![0u32; layer.len()];
+    for (i, &p) in layer.iter().enumerate() {
+        let a = p >> 24;
+        if a == 0 {
+            continue;
+        }
+        let dst = i + shift * stride;
+        if dst >= out.len() {
+            continue;
+        }
+        out[dst] = (((a as f32 * e) as u32) << 24) | (p & 0x00ff_ffff);
+    }
+    out
+}
+
+/// Render each modern dialog at menu resolution, preserving nested dialog ordering.
+pub fn render_scaled(dialogs: &[Dialog]) -> Vec<u32> {
+    use crate::platform::alternative_menu::theme;
+    let scale = theme::RENDER_SCALE;
+    let mut output = vec![0; (OV_W * OV_H) as usize * scale * scale];
+    for (k, d) in dialogs.iter().enumerate() {
+        let layer = theme::render_scaled(OV_W as usize, OV_H as usize, || {
+            let mut cv = Canvas {
+                px: vec![0; (OV_W * OV_H) as usize],
+                clip: [0, 0, OV_W, OV_H],
+                modern: true,
+            };
+            dialog(&mut cv, d, k > 0, true, false);
+            cv.px
+        });
+        let intro = d.intro();
+        let layer = if intro < 1.0 { intro_layer(layer, intro, scale) } else { layer };
+        for (dst, src) in output.iter_mut().zip(layer) {
+            if src >> 24 != 0 {
+                *dst = over(*dst, src);
+            }
+        }
+        if d.controls.iter().any(|c| c.visible && c.drop_rect().is_some()) {
+            let layer = theme::render_scaled(OV_W as usize, OV_H as usize, || {
+                let mut cv = Canvas {
+                    px: vec![0; (OV_W * OV_H) as usize],
+                    clip: [0, 0, OV_W, OV_H],
+                    modern: true,
+                };
+                dropdowns(&mut cv, d);
+                cv.px
+            });
+            for (dst, src) in output.iter_mut().zip(layer) {
+                if src >> 24 != 0 {
+                    *dst = over(*dst, src);
+                }
+            }
+        }
+    }
+    output
 }
 
 #[cfg(test)]
@@ -427,14 +554,98 @@ mod tests {
         let d = Dialog::new(0x00da_0100, 0, 0, &template);
         let target = d.controls[0].face();
         let centre = ((target[0] + target[2]) / 2, (target[1] + target[3]) / 2);
-        let canvas = || Canvas { px: vec![0; (OV_W * OV_H) as usize], clip: [0, 0, OV_W, OV_H] };
+        let canvas = || Canvas { px: vec![0; (OV_W * OV_H) as usize], clip: [0, 0, OV_W, OV_H], modern: false };
         let mut classic = canvas();
         let mut modern = canvas();
-        dialog(&mut classic, &d, false, false);
-        dialog(&mut modern, &d, false, true);
+        modern.modern = true;
+        dialog(&mut classic, &d, false, false, true);
+        dialog(&mut modern, &d, false, true, true);
         assert_ne!(classic.px, modern.px);
+        assert_eq!(modern.px[(centre.1 * OV_W + centre.0) as usize] >> 24, 255);
         assert_eq!(d.hit(centre.0, centre.1), Some(0));
         assert_eq!(d.controls[0].face(), target);
+        let scaled = render_scaled(std::slice::from_ref(&d));
+        let scale = crate::platform::alternative_menu::RENDER_SCALE as usize;
+        assert_eq!(scaled.len(), OV_W as usize * OV_H as usize * scale * scale);
+        let stride = OV_W as usize * scale;
+        let differs_from_enlarged = (target[1] as usize * scale..target[3] as usize * scale).any(|y| {
+            (target[0] as usize * scale..target[2] as usize * scale).any(|x| {
+                scaled[y * stride + x] != modern.px[(y / scale) * OV_W as usize + x / scale]
+            })
+        });
+        assert!(differs_from_enlarged, "the scaled button should be rasterized at high resolution");
+    }
+
+    #[test]
+    fn open_dropdown_covers_deferred_controls_and_remains_clickable() {
+        use super::super::template::{Class, Item, Template};
+        let template = Template {
+            style: 0, title: String::new(), rect: [0, 0, 200, 120], font: None,
+            items: vec![
+                Item { class: Class::ComboBox, id: 1, text: String::new(), style: 0x1000_0003,
+                    ex_style: 0, rect: [20, 10, 100, 60] },
+                Item { class: Class::Button, id: 2, text: "UNDERNEATH".into(), style: 0x1000_0000,
+                    ex_style: 0, rect: [20, 30, 100, 14] },
+            ],
+        };
+        let mut d = Dialog::new(0x00da_0100, 101, 0, &template);
+        if let Kind::Combo { open, items, .. } = &mut d.controls[0].kind {
+            *open = true;
+            items.push(("FIRST".into(), 0));
+            items.push(("SECOND".into(), 0));
+        } else {
+            panic!("expected combo box");
+        }
+        let list = d.controls[0].drop_rect().unwrap();
+        let covered = d.controls[1].rect;
+        let point = ((covered[0] + covered[2]) / 2, (covered[1] + covered[3]) / 2);
+        assert!(super::super::inside(list, point.0, point.1));
+        assert_eq!(d.hit(point.0, point.1), Some(0));
+        let with_button = render_scaled(std::slice::from_ref(&d));
+        d.controls[1].visible = false;
+        let without_button = render_scaled(std::slice::from_ref(&d));
+        let scale = crate::platform::alternative_menu::RENDER_SCALE as usize;
+        let stride = OV_W as usize * scale;
+        for y in list[1].max(0) as usize * scale..list[3].min(OV_H) as usize * scale {
+            for x in list[0].max(0) as usize * scale..list[2].min(OV_W) as usize * scale {
+                assert_eq!(with_button[y * stride + x], without_button[y * stride + x]);
+            }
+        }
+    }
+
+    #[test]
+    fn quit_confirmation_renders_scaled_without_changing_hits() {
+        use super::super::template::{Class, Item, Template};
+        let button = |id, text: &str, x| Item {
+            class: Class::Button, id, text: text.into(), style: 0x1000_0000,
+            ex_style: 0, rect: [x, 30, 50, 14],
+        };
+        let template = Template {
+            style: 0, title: String::new(), rect: [0, 0, 200, 60], font: None,
+            items: vec![
+                Item { class: Class::Static, id: u32::MAX, text: "Do You Really Want To Quit?".into(),
+                    style: 0x1000_0001, ex_style: 0, rect: [10, 8, 180, 12] },
+                button(6, "Yes", 45), button(7, "No", 105),
+            ],
+        };
+        let mut d = Dialog::new(0x00da_0100, super::super::MODERN_QUIT, 0, &template);
+        let r = d.controls[1].rect;
+        let point = ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2);
+        assert_eq!(d.hit(point.0, point.1), Some(1));
+        let plain = render_quit_scaled(&d);
+        d.hot = Some(1);
+        let highlighted = render_quit_scaled(&d);
+        let scale = crate::platform::alternative_menu::RENDER_SCALE as usize;
+        assert_eq!(plain.len(), OV_W as usize * OV_H as usize * scale * scale);
+        assert_ne!(plain, highlighted);
+        assert_eq!(d.hit(point.0, point.1), Some(1));
+        assert_eq!(plain[0], 0);
+        let mut notifications = Vec::new();
+        d.click(1, &mut notifications);
+        assert_eq!(d.result, Some(6));
+        d.result = None;
+        d.click(2, &mut notifications);
+        assert_eq!(d.result, Some(7));
     }
 
     #[test]
@@ -442,6 +653,7 @@ mod tests {
         let mut cv = Canvas {
             px: vec![0; (OV_W * OV_H) as usize],
             clip: [0, 0, OV_W, OV_H],
+            modern: false,
         };
         cv.gradient([-1, -1, 2, 2], 0xff00_0000, 0xffff_ffff);
         assert_ne!(cv.px[0], 0);

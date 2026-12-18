@@ -31,6 +31,11 @@ pub enum Input {
     Tutorial,
     MenuSound,
     StatsMode(bool),
+    /// The game's own main-menu Quit button (asks for confirmation).
+    QuitMenu,
+    HelpMenu,
+    Preferences,
+    SettingsTab(super::alternative_menu::Section),
     Close,
     Focus(bool),
     /// scripted only: a dword written to guest memory (address, value)
@@ -688,6 +693,12 @@ pub fn fit(w: u32, h: u32, ww: u32, wh: u32) -> (f64, f64, f64) {
     ((ww as f64 - w as f64 * s) / 2.0, (wh as f64 - h as f64 * s) / 2.0, s)
 }
 
+/// Fit the 4:3 game frame into the centre of the fitted 16:9 menu shell.
+pub fn menu_frame_fit(ww: u32, wh: u32) -> (f64, f64, f64) {
+    let (x, y, scale) = fit(super::alternative_menu::WIDTH, super::alternative_menu::HEIGHT, ww, wh);
+    (x + 120.0 * scale, y, scale * 540.0 / 480.0)
+}
+
 impl App {
     fn frame(&mut self, px: &[u32], w: u32, h: u32) {
         match &mut self.gl {
@@ -790,9 +801,22 @@ impl App {
         let (Some(win), Some(gl)) = (&self.window, &self.gl) else { return false };
         let size = win.inner_size();
         let (w, h) = (gl.shown.1, gl.shown.2);
-        let (x, y, scale) = fit(w, h, size.width.max(1), size.height.max(1));
+        let (x, y, scale) = if gl.menu_interactive() && (w, h) == (640, 480) {
+            menu_frame_fit(size.width.max(1), size.height.max(1))
+        } else {
+            fit(w, h, size.width.max(1), size.height.max(1))
+        };
         self.cursor.x >= x && self.cursor.x < x + w as f64 * scale
             && self.cursor.y >= y && self.cursor.y < y + h as f64 * scale
+    }
+
+    /// The cursor in shell pixels, if it is inside the fitted shell.
+    fn shell_pos(&self) -> Option<(i32, i32)> {
+        let size = self.window.as_ref()?.inner_size();
+        let (x, y, scale) = fit(super::alternative_menu::WIDTH, super::alternative_menu::HEIGHT, size.width.max(1), size.height.max(1));
+        let (x, y) = ((self.cursor.x - x) / scale, (self.cursor.y - y) / scale);
+        (x >= 0.0 && x < super::alternative_menu::WIDTH as f64 && y >= 0.0 && y < super::alternative_menu::HEIGHT as f64)
+            .then_some((x as i32, y as i32))
     }
 
     /// The cursor in frame pixels.
@@ -800,7 +824,11 @@ impl App {
         let Some(win) = &self.window else { return (0, 0) };
         let size = win.inner_size();
         let (w, h) = self.gl.as_ref().map_or((640, 480), |g| (g.shown.1, g.shown.2));
-        let (ox, oy, s) = fit(w, h, size.width.max(1), size.height.max(1));
+        let (ox, oy, s) = if self.gl.as_ref().is_some_and(Gl::menu_interactive) && (w, h) == (640, 480) {
+            menu_frame_fit(size.width.max(1), size.height.max(1))
+        } else {
+            fit(w, h, size.width.max(1), size.height.max(1))
+        };
         let x = ((self.cursor.x - ox) / s).clamp(0.0, w as f64 - 1.0);
         let y = ((self.cursor.y - oy) / s).clamp(0.0, h as f64 - 1.0);
         (x as i32, y as i32)
@@ -932,8 +960,36 @@ impl ApplicationHandler for App {
                     _ => return,
                 };
                 let down = state == ElementState::Pressed;
+                if down && self.gl.as_ref().is_some_and(Gl::menu_interactive)
+                    && super::dialog::settings_preferences_active() && self.cursor_in_frame()
+                {
+                    let (x, y) = self.frame_pos();
+                    if let Some(tab) = super::alternative_menu::tab_at(x, y) {
+                        self.menu_consumed[b as usize] = true;
+                        if b == 0 && tab != super::alternative_menu::Section::Settings {
+                            self.push(Input::SettingsTab(tab));
+                        }
+                        return;
+                    }
+                }
                 if down && self.menu_interactive() {
                     let (x, y) = self.frame_pos();
+                    if self.shell_pos().is_some_and(|(sx, sy)| super::alternative_menu::help_at(super::alternative_menu::section(), sx, sy)) {
+                        self.menu_consumed[b as usize] = true;
+                        if b == 0 {
+                            self.push(Input::MenuSound);
+                            self.push(Input::HelpMenu);
+                        }
+                        return;
+                    }
+                    if self.shell_pos().is_some_and(|(sx, sy)| super::alternative_menu::quit_at(super::alternative_menu::section(), sx, sy)) {
+                        self.menu_consumed[b as usize] = true;
+                        if b == 0 {
+                            self.push(Input::MenuSound);
+                            self.push(Input::QuitMenu);
+                        }
+                        return;
+                    }
                     if !self.cursor_in_frame() {
                         self.menu_consumed[b as usize] = true;
                         return;
@@ -943,6 +999,9 @@ impl ApplicationHandler for App {
                         if b == 0 {
                             super::alternative_menu::select(tab);
                             self.push(Input::MenuSound);
+                            if tab == super::alternative_menu::Section::Settings {
+                                self.push(Input::Preferences);
+                            }
                         }
                         return;
                     }
@@ -1127,4 +1186,21 @@ fn vk_of(k: KeyCode) -> Option<(u8, u8)> {
 fn free_cursor() -> bool {
     static FREE: OnceLock<bool> = OnceLock::new();
     *FREE.get_or_init(|| std::env::var_os("FCOP_INPUT").is_some() || std::env::var_os("FCOP_GRAB").is_some_and(|v| v == "0"))
+}
+
+#[cfg(test)]
+mod menu_viewport_tests {
+    use super::*;
+
+    #[test]
+    fn frame_fits_inside_shell_at_multiple_aspects() {
+        for (w, h) in [(1920, 1080), (1280, 960), (900, 600)] {
+            let (sx, sy, ss) = fit(super::super::alternative_menu::WIDTH, super::super::alternative_menu::HEIGHT, w, h);
+            let (fx, fy, fs) = menu_frame_fit(w, h);
+            assert!((fx - (sx + 120.0 * ss)).abs() < 0.001);
+            assert!((fy - sy).abs() < 0.001);
+            assert!((fx + 640.0 * fs - (sx + 840.0 * ss)).abs() < 0.001);
+            assert!((fy + 480.0 * fs - (sy + 540.0 * ss)).abs() < 0.001);
+        }
+    }
 }
